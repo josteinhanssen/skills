@@ -23,7 +23,8 @@ A role's model and effort come from three layers, the later winning field by fie
            frontmatter's), for every run in the workspace;
   run      the batch's `agentSettings` in `.deliver/state.json`, `{role: {model, effort}}`, read only
            when the state holds batch --slug.
-A role is `implementer`, `correctness-reviewer`, `quality-reviewer`, `fixer` or `tracker-clerk`,
+A role is `implementer`, `correctness-reviewer`, `quality-reviewer`, `fixer` or `tracker-clerk`, or one
+of the goal roles a goal session spawns (`quick-implementer`, `stand-in-reviewer`, `goal-planner`),
 with or without `deliver-`. A model is an alias (opus, sonnet, haiku, fable) or a `claude-` id; an
 effort is low, medium, high, xhigh or max. Haiku 4.5 and older take no effort, so a role on one drops
 any it is given; Haiku 5.5, which the `haiku` alias names, takes one. `settings` prints every role's
@@ -50,8 +51,11 @@ import sys
 import time
 from pathlib import Path
 
-PHASES = ("Build", "Final review", "Fix", "Confirm", "Tracker")
-ROLES = ("implementer", "correctness-reviewer", "quality-reviewer", "fixer", "tracker-clerk")
+PHASES = ("Plan", "Build", "Quick build", "Final review", "Fix", "Confirm", "Bot review", "Tracker")
+REQUIRED_ROLES = ("implementer", "correctness-reviewer", "quality-reviewer", "fixer", "tracker-clerk")
+# Roles only a goal session (the pursue skill) spawns; pursue's setup installs them.
+GOAL_ROLES = ("quick-implementer", "stand-in-reviewer", "goal-planner")
+ROLES = REQUIRED_ROLES + GOAL_ROLES
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL = re.compile(r"^(opus|sonnet|haiku|fable|claude-[a-z0-9.-]+)$")
 NO_EFFORT = re.compile(r"claude-(haiku-4|3-5-haiku|3-haiku)")  # Haiku 4.5 and older
@@ -280,7 +284,8 @@ def render(args: argparse.Namespace) -> None:
     for agent_type in args.agent_type:
         role = role_of(agent_type, "--agent-type")
         if role not in settings:
-            sys.exit(f"no role agent {agent_type}.md in {args.agents_dir} or ~/.claude/agents (run /deliver setup)")
+            setup = "/pursue setup" if role in GOAL_ROLES else "/deliver setup"
+            sys.exit(f"no role agent {agent_type}.md in {args.agents_dir} or ~/.claude/agents (run {setup})")
         roles[agent_type] = {field: value for field, (value, _) in settings[role].items()}
     literal = lambda value: json.dumps(value, ensure_ascii=False)
     script = (
@@ -305,7 +310,8 @@ def show_settings(args: argparse.Namespace) -> None:
     rows = [("role", "model", "effort")]
     for role in ROLES:
         fields = settings.get(role)
-        rows.append((role, "not installed (run /deliver setup)", "") if fields is None
+        missing = "not installed (optional: pursue's setup installs it)" if role in GOAL_ROLES else "not installed (run /deliver setup)"
+        rows.append((role, missing, "") if fields is None
                     else (role, describe(fields, "model"), describe(fields, "effort")))
     widths = [max(len(row[i]) for row in rows) for i in range(2)]
     for row in rows:

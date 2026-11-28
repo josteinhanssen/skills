@@ -1,0 +1,5 @@
+interface:
+  display_name: "Pursue"
+  short_description: "Drive a goal to its environment: tickets, deliver and quick batches, merge rounds, open questions"
+policy:
+  allow_implicit_invocation: true
