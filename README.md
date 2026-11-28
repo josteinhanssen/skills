@@ -11,6 +11,32 @@ Skills live under `skills/<category>/<name>/SKILL.md`, the layout the installer 
 | Skill | Purpose |
 |---|---|
 | `engineering/deliver` | Take the ADR and tickets from a grilling session to the integration branch and its dev deploy with sub-agents: Opus builds and checks its own risks, one strong review per batch |
+| `engineering/pursue` | Drive a goal the user sets ("get all of this deployed to test", "get this integration production ready") to its environment without the user: write the missing tickets, build them through deliver batches and quick batches, merge in rounds, and gather open questions for check-ins |
+
+## pursue: design
+
+At the end of a grilling the user says what they want done, for example "act as orchestrator and get Amedia production ready", or types `/pursue <goal>`. The session becomes a goal session. It writes the goal down as tickets, the furthest environment they must run in, and checks that must pass there, all held in a goal issue. It writes the tickets that are missing and puts each in a lane, then drives them there over days. It talks to the user only at check-ins, and when nothing at all can move without them. ADR [0005](docs/adr/0005-goal-sessions.md) records the decisions.
+
+Before this skill, two MemoryPage sessions ran this way by hand. One ran six deliver batches and a quick track across four compactions, on the user's "act as a supervisor and get all of this fixed … only stop if you really need me". Each worked the method out again from deliver's playbook and the user's prose.
+
+### The flow
+
+1. **The goal.** The session writes down the statement in the user's words, the environment, the checks, and the merge authority. A readiness goal gets an Opus planner first, which drafts a gap list, a checklist (the done test), tickets and open questions.
+2. **Lanes.** A ticket is quick when it has no risk tag, is about 100 production lines or less, touches no contract, schema, migration, auth path or shared code, and needs no new decision. Every other ticket takes the deliver lane.
+3. **Batches.** Deliver-lane batches run deliver's `run.md` from a root of their own, with Opus implementers, risk checks and the final review. Quick batches use Sonnet implementers and no final review. Up to two batches build at once in separate areas. A batch that needs an earlier one stacks on its reviewed head.
+4. **The review bot first.** Before a batch pull request opens, the CodeRabbit CLI reviews the branch, and a fixer handles what it found, so CodeRabbit's threads on the pull request don't cost an extra CI run. A Sonnet stand-in reviews a quick batch when CodeRabbit is rate-limited.
+5. **Merge rounds.** Ready pull requests land together, at least two hours apart and backend first, so they share one deploy. The session votes and completes under the user's merge authority. A deploy that fails twice gets its merge reverted.
+6. **Promotion.** It's prepared, then put to the user as a question: the test environment is shared, and a promotion carries everyone's `main`.
+7. **Open questions.** Every one of deliver's stops becomes a question that parks only what it blocks. At a check-in the user gets a status of up to 15 lines, then the questions one at a time, each with context and a recommendation.
+8. **Staying alive.** A Stop hook in the skill's frontmatter catches a turn that ends too early. A heartbeat every 30 minutes, a session cron job, relaunches hung or stopped work, and resumes after a usage limit or the daily pace's wait. The pace defaults to 20% of the weekly limit per working day.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `/pursue <goal>`, or the user's own sentence | the whole goal, resumable from `.deliver/goals/<slug>/` |
+| `status` in a goal session | the status and the open questions, one at a time |
+| `/pursue setup` | the goal roles, the profile's Goals section, the allow rule for merge authority, the review bot's CLI |
 
 ## deliver: design
 
@@ -174,7 +200,12 @@ skills/engineering/deliver/
   SKILL.md                 commands, words, principles
   agents/openai.yaml       interface shim for the installer
   reference/               run, status and setup playbooks
-  templates/               the profile, the four role agents and the tracker clerk
+  templates/               the profile, the four role agents, the tracker clerk and the three goal roles
   workflows/               the workflow script every spawn point renders from
   scripts/                 state file, workflow renderer, agent check, ticket merge, merge verification, sweep, cost, report saver, quiet runner
+skills/engineering/pursue/
+  SKILL.md                 commands, words, principles, and the Stop hook in its frontmatter
+  agents/openai.yaml       interface shim for the installer
+  reference/               the goal playbook and setup
+  scripts/                 goal state (questions, cap, merge rounds, lock, heartbeat) and the Stop hook
 ```

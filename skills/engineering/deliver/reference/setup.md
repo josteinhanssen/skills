@@ -29,7 +29,7 @@ Fill `templates/delivery-profile.md` and write it to `docs/agents/delivery-profi
 
 ## 4. Install the role agents
 
-Remove any old `deliver-*` agents from the project's `.claude/agents/` (planner, plan-reviewer, judge, implementer-escalation, reviewer-spec, reviewer-standards, ticket-reviewer). Copy the five templates from `templates/agents/`, keeping their frontmatter (`model`, `effort`, `tools`, `disallowedTools`). Replace each `{profile extract}` marker with the profile fields it names, and every `scripts/` reference with the absolute path of the installed skill's `scripts/` directory. Add no other project prose; the templates are the contract and the profile is the data.
+Remove any old `deliver-*` agents from the project's `.claude/agents/` (planner, plan-reviewer, judge, implementer-escalation, reviewer-spec, reviewer-standards, ticket-reviewer). Copy the five templates from `templates/agents/` (the three goal roles there, `deliver-quick-implementer`, `deliver-stand-in-reviewer` and `deliver-goal-planner`, are installed by `/pursue setup`, not here), keeping their frontmatter (`model`, `effort`, `tools`, `disallowedTools`). Replace each `{profile extract}` marker with the profile fields it names, and every `scripts/` reference with the absolute path of the installed skill's `scripts/` directory. Add no other project prose; the templates are the contract and the profile is the data.
 
 On a workspace whose agents exist already, `scripts/agents.py update` does this except for the Profile sections, which it keeps. It backs up the old files and prints the profile fields each template asks for, so check each Profile section against them. `scripts/agents.py check` shows whether the agents match the templates, and every run checks it at step 0.
 

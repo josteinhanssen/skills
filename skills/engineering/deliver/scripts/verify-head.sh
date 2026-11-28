@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # Content verification of a head before and after a merge.
 #
 # Usage: verify-head.sh <ref> [--fetch <remote>/<branch>] [--rerun-once] [--invariant "<command>"]... [--ledger-row "<regex>"]

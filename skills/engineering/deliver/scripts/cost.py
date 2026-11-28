@@ -38,7 +38,7 @@ confirm passes not. ADR 0004 watches it against the batch bound.
 
 --summary-row prints one markdown row for `.deliver/costs.md`:
   | <YYYY-MM-DD> | <slug> | <tickets> | <weighted total, M> | <weighted per ticket, M> | <opus-eq per ticket, M> | <weekly % per ticket or n/a> | <follow-ups per ticket or n/a> |
-Tickets counts the state's tickets except those still `queued`, which a later batch builds; every
+Tickets counts the state's tickets except those still `queued`, which a later batch builds, and those `moved` to another lane; every
 per-ticket figure divides by it. The slug cell names every role that ran off its default model or
 effort (`ate-488-b6 (implementer sonnet medium)`), from `workflow.py settings` run in this
 directory, so a row is averaged only with rows that ran the same settings.
@@ -222,7 +222,7 @@ def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], stat
     slug = batch.get("slug", batch_slug)
     moved = changed(effective(Path(".claude/agents"), Path(PROFILE), state_path, slug))
     tickets = state.get("tickets", {})
-    n = sum(1 for entry in tickets.values() if entry.get("phase") != "queued")
+    n = sum(1 for entry in tickets.values() if entry.get("phase") not in ("queued", "moved"))
     weighted_total = sum(weighted(t) for t in rows_totals.values())
     opus_total = sum(t.get("opus_eq", 0.0) for t in rows_totals.values())
     date = (batch.get("closedAt") or batch.get("startedAt") or "")[:10]

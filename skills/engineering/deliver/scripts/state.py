@@ -49,6 +49,8 @@ KNOWN_BATCH_KEYS = {
     "slug", "adr", "phase", "owner", "startedAt", "closedAt", "sessionDir", "sessionJsonl",
     "weeklyAtStart", "weeklyCap", "weeklyAtEnd", "mergeConsent", "agentSettings", "reviewers", "fixer",
     "confirm", "clerks", "followUps", "addedTickets", "needsYou",
+    # Written by a goal session (the pursue skill) on its batches.
+    "lane", "goal", "parkedOn", "stackedOn", "botReview", "readyAt",
 }
 KNOWN_REPO_KEYS = {
     "path", "into", "batchBranch", "baseHead", "scratch", "reviewedHead", "pr",
@@ -57,10 +59,12 @@ KNOWN_REPO_KEYS = {
 KNOWN_TICKET_KEYS = {
     "repo", "phase", "blockedBy", "estimate", "branch", "worktree", "agent", "runs", "head",
     "prodLines", "weeklyAtEnd", "continuations", "inPassing",
+    # Written by a goal session (the pursue skill).
+    "lane", "parkedOn",
 }
 
 BATCH_PHASES = {"building", "final-review", "fixing", "delivering", "closing", "delivered", "paused"}
-TICKET_PHASES = {"queued", "building", "merged", "blocked"}
+TICKET_PHASES = {"queued", "building", "merged", "blocked", "moved"}  # moved: a goal session moved it to another lane
 
 # Keys an orchestrator has written where it meant a known one.
 KNOWN_MISTAKES = {

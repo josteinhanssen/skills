@@ -82,6 +82,25 @@ The model and effort each role runs on in this workspace. `default` keeps the ro
 | quality-reviewer | default | default |
 | fixer | default | default |
 | tracker-clerk | default | default |
+| quick-implementer | default | default |
+| stand-in-reviewer | default | default |
+| goal-planner | default | default |
+
+The last three are the goal roles, which only a goal session (`/pursue`) spawns; leave them out where pursue isn't set up.
+
+## Goals
+
+Read by `/pursue`; written by its setup. "none" where a field does not apply.
+
+- Review bot on pull requests: {CodeRabbit | none}; it reviewed a head when {for example a comment naming the head's short sha}; its rate-limit notice reads {text}; allowance {reviews per hour per pushing user}
+- Bot threads: list `{command with {pr}}`; reply `{command with {pr} {thread} {text}}`; resolve `{command with {pr} {thread}}`
+- Local bot review, before a pull request opens: `{command run in the scratch worktree, with {base}}` | none (the stand-in reviewer covers quick batches)
+- Promotion, per later environment: {integration branch} to {branch} ({environment}); create PR `{command}`; completed by {the orchestrator, on the user's answer | the user}; deploy watch `{command}`; after promotion: {steps | none}; rules: {file and line, e.g. the AGENTS.md section on promotion}
+- Revert a batch merge: `{commands: a branch from the integration head, git revert -m 1 {merge sha}, the PR command}`
+- Daily pace: {20}% of the weekly limit per working day; working days {Mon-Fri}; the working day starts at {07:00}
+- Merge rounds: at least {2} hours apart; a ready pull request waits up to {1} hour for the other open batch
+- Batch pull requests in a goal session: {completed by the orchestrator under merge authority, in merge rounds, overriding the by-hand rule under Complete batch PR | completed by hand as above}
+- Merge authority: allow rules in `.claude/settings.local.json`: {the exact rules | none yet}; the workspace's AGENTS.md {allows a goal session to vote and complete (file:line) | not yet changed}
 
 ## Never
 

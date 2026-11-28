@@ -46,3 +46,5 @@ disable-model-invocation: true
 ## Skills this one calls
 
 `tdd`, `diagnosing-bugs`, `resolving-merge-conflicts` and `codebase-design` from inside the implementer and fixer templates. `grilling` runs before `/deliver`, in the same session when possible, so the orchestrator already holds the decisions.
+
+`pursue` builds on this skill: a goal session runs `reference/run.md` for each of its deliver-lane batches, and spawns the three goal roles in `templates/agents/` (`deliver-quick-implementer`, `deliver-stand-in-reviewer`, `deliver-goal-planner`), which a plain run never uses (ADR 0005).
