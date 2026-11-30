@@ -70,6 +70,10 @@ _Avoid_: supervisor, goal run
 A time the user comes into a goal session. The orchestrator gives a short status, then puts the open questions to the user one at a time, the one that unblocks the most work first.
 _Avoid_: standup, sync
 
+**Goal view**:
+An optional pane beside a goal session's chat that shows the goal's state and open questions as they change. The user can answer a question there with a press, which reaches the orchestrator as the user's own answer. The goal session works the same without it.
+_Avoid_: dashboard, status panel
+
 **Goal issue**:
 The tracker issue that holds a goal's statement and its done test; the goal's tickets are its children.
 _Avoid_: epic, parent ticket

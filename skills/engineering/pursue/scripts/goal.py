@@ -5,7 +5,7 @@ Usage (run from the workspace root the delivery profile names; a batch root belo
   goal.py init --slug <slug> --statement <the user's words> --environment <env> [--goal-issue <id>]
                [--authority <the user's words>] [--pace <percent>] [--working-days 1-5]
                [--day-starts 07:00] [--round-gap <hours>] [--round-hold <hours>]
-  goal.py show | status | active | list
+  goal.py show | status | active | list | view
   goal.py claim --slug <slug>
   goal.py set key=value [key=value ...]          dotted keys reach into objects: pace.percentPerDay=20
   goal.py ticket <id> set key=value [...]        lane, why, repo, batch, state, parkedOn
@@ -62,6 +62,10 @@ workspace shares (`merge` for a merge round and its deploy, `full-rung` for a fu
 holder is the goal and a label (a batch slug, or `round`), so two batches of one goal don't share
 it. A lock older than `lockStaleHours` (default 3) may be taken over. Exit 1 when someone else holds
 it.
+
+`view` prints everything the goal view (the optional sidebar pane, `view/` beside `scripts/`) draws, as
+one JSON document. The write commands append what they change to the goal's `events.jsonl`, which
+the view shows as Recent.
 
 `heartbeat` records the beat and prints what the heartbeat turn has to do. Exit 0: nothing; the
 turn ends at once. Exit 10: act on the lines printed.
@@ -270,6 +274,30 @@ def write(slug: str, change):
         return goal if result is None else result
 
 
+def log_event(slug: str, text: str) -> None:
+    """Append a line to the goal's event log, `events.jsonl`, which the goal view shows as Recent."""
+    with open(goal_dir(slug) / "events.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"at": stamp(local_now()), "text": text}, ensure_ascii=False) + "\n")
+
+
+def read_events(slug: str, limit: int) -> list[dict]:
+    try:
+        lines = (goal_dir(slug) / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    events = []
+    for line in lines[-limit:]:
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events[::-1]
+
+
+def pair_values(pairs: list[str]) -> dict:
+    return {key: parse_value(raw) for key, _, raw in (pair.partition("=") for pair in pairs)}
+
+
 def checks_of(goal: dict) -> list[dict]:
     return [c if isinstance(c, dict) else {"text": str(c), "status": "open"} for c in goal.get("checks") or []]
 
@@ -346,6 +374,7 @@ def cmd_init(args) -> None:
     (goal_dir(args.slug) / "questions").mkdir(parents=True, exist_ok=True)
     with locked(args.slug):
         save(args.slug, goal)
+    log_event(args.slug, f"Goal set: {args.statement[:100]} (to {args.environment})")
     print(goal_file(args.slug).resolve())
 
 
@@ -384,25 +413,46 @@ def cmd_claim(args) -> None:
         goal["heartbeat"] = {}  # the old session's cron jobs died with it
         goal.setdefault("claims", []).append({"from": previous, "at": stamp(local_now())})
         save(args.slug, goal)
+    log_event(args.slug, "Claimed by a new session")
     print(f"goal {args.slug}: owner {previous} -> {SESSION}")
 
 
 def cmd_set(args) -> None:
-    write(pick(args.slug), lambda goal: assign(goal, args.pairs, top=True))
+    slug = pick(args.slug)
+    write(slug, lambda goal: assign(goal, args.pairs, top=True))
+    phase = pair_values(args.pairs).get("phase")
+    if phase:
+        log_event(slug, {"blocked": "Completely blocked: waiting for you", "done": "Goal reached",
+                         "active": "Goal active again"}.get(phase, f"Goal {phase}"))
 
 
 def cmd_ticket(args) -> None:
+    slug = pick(args.slug)
+
     def change(goal):
         ticket = goal["tickets"].setdefault(args.id, {"state": "queued"})
+        before = ticket.get("state"), ticket.get("lane")
         assign(ticket, args.pairs)
-    write(pick(args.slug), change)
+        return [before]
+    [(state_before, lane_before)] = write(slug, change)
+    values = pair_values(args.pairs)
+    # Batches and merge rounds log the rest; a line per ticket would bury them.
+    if values.get("state") == "dropped" and state_before != "dropped":
+        log_event(slug, f"{args.id} dropped")
+    if lane_before and values.get("lane") and values["lane"] != lane_before:
+        log_event(slug, f"{args.id} moved to the {values['lane']} lane")
 
 
 def cmd_batch(args) -> None:
-    def change(goal):
-        batch = goal["batches"].setdefault(args.id, {})
-        assign(batch, args.pairs)
-    write(pick(args.slug), change)
+    slug = pick(args.slug)
+    write(slug, lambda goal: assign(goal["batches"].setdefault(args.id, {}), args.pairs))
+    values = pair_values(args.pairs)
+    if values.get("readyAt"):
+        log_event(slug, f"{args.id} ready for the next merge round")
+    if values.get("reverted"):
+        log_event(slug, f"{args.id} reverted ({values['reverted']})")
+    if values.get("prs") and not values.get("readyAt"):
+        log_event(slug, f"{args.id} pull request: {values['prs']}")
 
 
 def cmd_root(args) -> None:
@@ -423,6 +473,7 @@ def cmd_root(args) -> None:
         if args.stacked_on:
             batch["stackedOn"] = args.stacked_on
     write(slug, change)
+    log_event(slug, f"{args.batch} started ({args.lane} lane" + (f", stacked on {args.stacked_on})" if args.stacked_on else ")"))
     print(root)
 
 
@@ -436,7 +487,11 @@ def cmd_check(args) -> None:
                 sys.exit(f"no check {args.n}; the goal has {len(checks)}")
             checks[args.n - 1].update({"status": args.status, "evidence": args.evidence, "at": stamp(local_now())})
         goal["checks"] = checks
-    write(pick(args.slug), change)
+        return checks
+    slug = pick(args.slug)
+    checks = write(slug, change)
+    if args.action == "set":
+        log_event(slug, f"Check {args.n} {args.status}: {checks[args.n - 1]['text'][:80]}")
 
 
 def blocked_tickets(goal: dict, question: dict) -> set[str]:
@@ -489,7 +544,9 @@ def cmd_question(args) -> None:
                 if not parked.get("parkedOn"):
                     parked["parkedOn"] = qid
             return qid
-        print(write(slug, add))
+        qid = write(slug, add)
+        log_event(slug, f"{qid} raised: {args.title}")
+        print(qid)
     elif args.action == "answer":
         def answer(goal):
             question = goal["questions"].get(args.qid)
@@ -512,6 +569,7 @@ def cmd_question(args) -> None:
                 goal.setdefault("notified", {})["blockedAt"] = None
             return freed
         freed = write(slug, answer)
+        log_event(slug, f"{args.qid} answered: {args.answer[:80]}" + (f"; unparked {', '.join(freed)}" if freed else ""))
         print(f"{args.qid} answered; unparked: {', '.join(freed) or 'nothing'}")
     elif args.action == "next":
         goal = load(slug)
@@ -577,7 +635,9 @@ def cmd_wait(args) -> None:
 
     def change(goal):
         goal["wait"] = None if args.clear else {"until": stamp(parse_time(args.until)), "reason": args.reason, "cap": args.cap}
-    write(pick(args.slug), change)
+    slug = pick(args.slug)
+    write(slug, change)
+    log_event(slug, "Wait cleared" if args.clear else f"Waiting until {short(args.until)}: {args.reason}")
 
 
 def round_decision(goal: dict, now: datetime) -> tuple[bool, str]:
@@ -615,6 +675,7 @@ def cmd_round(args) -> None:
             for name in batches:
                 goal["batches"].setdefault(name, {})["mergedAt"] = stamp(now)
         write(slug, change)
+        log_event(slug, f"Merge round: {', '.join(batches)}" + (f" ({args.prs})" if args.prs else ""))
         print(f"round recorded: {', '.join(batches)}")
         return
     due, why = round_decision(load(slug), now)
@@ -672,7 +733,9 @@ def cmd_pause(args) -> None:
     def change(goal):
         goal["phase"] = "paused"
         goal["paused"] = {"words": args.words, "at": stamp(local_now())}
-    write(pick(args.slug), change)
+    slug = pick(args.slug)
+    write(slug, change)
+    log_event(slug, "Paused")
 
 
 def cmd_resume(args) -> None:
@@ -680,7 +743,9 @@ def cmd_resume(args) -> None:
         if goal.get("phase") == "paused":
             goal["phase"] = "active"
             goal.setdefault("paused", {})["resumedAt"] = stamp(local_now())
-    write(pick(args.slug), change)
+    slug = pick(args.slug)
+    write(slug, change)
+    log_event(slug, "Resumed")
 
 
 def cmd_authority(args) -> None:
@@ -690,7 +755,9 @@ def cmd_authority(args) -> None:
             authority.update({"granted": False, "endedWords": args.words, "endedAt": stamp(local_now())})
         else:
             authority.update({"granted": True, "words": args.words, "at": stamp(local_now()), "endedAt": None})
-    write(pick(args.slug), change)
+    slug = pick(args.slug)
+    write(slug, change)
+    log_event(slug, "Merge authority ended" if args.action == "end" else "Merge authority granted")
 
 
 def status_lines(slug: str, goal: dict, now: datetime) -> list[str]:
@@ -849,6 +916,151 @@ def stop_decision(hook: dict) -> str | None:
             f"a time (`goal.py wait`), or when work of this goal is running in the background; if that is so now, end it again.")
 
 
+# --- the goal view --------------------------------------------------------------------------------
+
+VIEW_VERSION = 1
+EVENTS_SHOWN = 12
+
+
+def sections(markdown: str) -> dict[str, str]:
+    """A question file's `## ` sections by lowercased heading; text before the first heading is `intro`."""
+    found: dict[str, list[str]] = {"intro": []}
+    current = "intro"
+    for line in markdown.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip().lower()
+            found[current] = []
+        else:
+            found.setdefault(current, []).append(line)
+    return {name: "\n".join(lines).strip() for name, lines in found.items() if "\n".join(lines).strip()}
+
+
+def options_of(text: str) -> list[dict]:
+    """The items of an Options section. An item that starts with a bold label (`- **Keep it**: why`)
+    keeps that label; otherwise the label is the item's first clause."""
+    items: list[list[str]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        bullet = stripped[:2] in ("- ", "* ") or (stripped[:1].isdigit() and ". " in stripped[:4])
+        if bullet and not line.startswith((" ", "\t")):
+            items.append([stripped.split(" ", 1)[1] if " " in stripped else ""])
+        elif items and stripped:
+            items[-1].append(stripped)
+    options = []
+    for parts in items:
+        body = " ".join(parts).strip()
+        if body.startswith("**") and "**" in body[2:]:
+            label, rest = body[2:].split("**", 1)
+            rest = rest.lstrip(" :.-–—")
+        else:
+            cut = min([i for i in (body.find(": "), body.find(" - "), body.find(". ")) if i > 0] or [len(body)])
+            label, rest = body[:cut], body[cut:].lstrip(" :.-–—")
+        label = label.strip().rstrip(":.")
+        options.append({"label": label[:60] + ("…" if len(label) > 60 else ""), "text": rest.strip()})
+    return options
+
+
+def question_view(goal: dict, qid: str, question: dict, now: datetime) -> dict:
+    try:
+        parts = sections(Path(question["file"]).read_text(encoding="utf-8"))
+    except (OSError, KeyError):
+        parts = {}
+    options = options_of(parts.get("options", ""))
+    recommendation = parts.get("recommendation", "")
+    named = [i for i, o in enumerate(options) if o["label"] and recommendation.lower().startswith(o["label"].lower().rstrip("…"))]
+    named = named or [i for i, o in enumerate(options) if o["label"] and o["label"].lower().rstrip("…") in recommendation.lower()]
+    recommended = named[0] if named else 0
+    return {
+        "id": qid,
+        "title": question.get("title", ""),
+        "kind": question.get("kind", "decision"),
+        "blocks": question.get("blocks", []),
+        "weight": weight(goal, question),
+        "askedAt": question.get("askedAt"),
+        "asked": ago(question.get("askedAt"), now),
+        "context": parts.get("context") or parts.get("intro", ""),
+        "options": [dict(o, recommended=i == recommended) for i, o in enumerate(options)],
+        "recommendation": recommendation,
+        "applying": parts.get("applying the answer", ""),
+    }
+
+
+def goal_view(slug: str, goal: dict, now: datetime) -> dict:
+    tickets = goal.get("tickets", {})
+    batches = goal.get("batches", {})
+    parked_batches = {b for b, v in batches.items() if v.get("parkedOn")}
+    count = lambda *states: sum(1 for t in tickets.values() if t.get("state") in states)
+    open_questions = [(q, v) for q, v in goal.get("questions", {}).items() if v.get("status") == "open"]
+    open_questions.sort(key=lambda item: (-weight(goal, item[1]), int(item[0][1:])))
+    batch_rows = []
+    for name, batch in batches.items():
+        members = sorted(t for t, v in tickets.items() if v.get("batch") == name)
+        batch_rows.append({
+            "slug": name, "lane": batch.get("lane"), "phase": batch_phase(batch), "tickets": members,
+            "prs": batch.get("prs"), "parkedOn": batch.get("parkedOn"), "stackedOn": batch.get("stackedOn"),
+            "readyAt": batch.get("readyAt"), "mergedAt": batch.get("mergedAt"), "reverted": batch.get("reverted"),
+            "isOpen": not batch.get("mergedAt"),
+        })
+    batch_rows.sort(key=lambda b: (not b["isOpen"], b["mergedAt"] or "", b["slug"]))
+    due, why = round_decision(goal, now)
+    pace = goal.get("pace") or {}
+    wait = active_wait(goal, now)
+    authority = goal.get("mergeAuthority") or {}
+    beat, hook = goal.get("heartbeat") or {}, goal.get("hook") or {}
+    checks = checks_of(goal)
+    return {
+        "slug": slug,
+        "statement": goal.get("statement", ""),
+        "environment": goal.get("environment"),
+        "goalIssue": goal.get("goalIssue"),
+        "phase": goal.get("phase"),
+        "day": (now.date() - parse_time(goal["startedAt"]).date()).days + 1 if goal.get("startedAt") else 1,
+        "updatedAt": goal.get("updatedAt"),
+        "tickets": {
+            "total": len(tickets),
+            "deliver": sum(1 for t in tickets.values() if t.get("lane") == "deliver"),
+            "quick": sum(1 for t in tickets.values() if t.get("lane") == "quick"),
+            "delivered": count("delivered", "promoted"),
+            "promoted": count("promoted"),
+            "inBatches": count("building", "merged"),
+            "queued": count("queued"),
+            "dropped": count("dropped"),
+            "parked": sum(1 for t in tickets.values() if t.get("parkedOn") or t.get("batch") in parked_batches),
+        },
+        "checks": [{"text": c.get("text", ""), "status": c.get("status", "open")} for c in checks],
+        "batches": batch_rows,
+        "inFlight": in_flight(goal),
+        "round": {"due": due, "text": why, "last": ((goal.get("rounds") or {}).get("done") or [{}])[-1].get("at")},
+        "usage": None if pace.get("todayCap") is None else {
+            "reading": float(pace.get("lastReading") or 0), "cap": float(pace["todayCap"]), "read": ago(pace.get("readAt"), now)},
+        "wait": None if not wait else {"until": wait["until"], "untilText": short(wait["until"]), "reason": wait.get("reason", ""),
+                                       "cap": bool(wait.get("cap"))},
+        "authority": {"on": bool(authority.get("granted")), "words": authority.get("words")},
+        "heartbeat": {"kind": beat.get("kind") or "none", "lastBeat": ago(beat.get("lastBeatAt"), now)},
+        "hook": {"lastSeen": ago(hook.get("lastSeenAt"), now), "seen": bool(hook.get("lastSeenAt"))},
+        "questions": [question_view(goal, q, v, now) for q, v in open_questions],
+        "answered": sum(1 for v in goal.get("questions", {}).values() if v.get("status") == "answered"),
+        "events": [dict(e, ago=ago(e.get("at"), now), time=short(e.get("at"))) for e in read_events(slug, EVENTS_SHOWN)],
+    }
+
+
+def cmd_view(args) -> None:
+    """Everything the goal view draws, as one JSON document: this session's goal (or --slug's), and the
+    workspace's other goals. Read-only, and never exits non-zero for a session with no goal."""
+    now = local_now()
+    mine = (args.slug, load(args.slug)) if args.slug and goal_file(args.slug).is_file() else goal_of(SESSION, include_done=True)
+    others = [{"slug": s, "phase": g.get("phase"), "statement": g.get("statement", "")[:100], "updatedAt": g.get("updatedAt")}
+              for s, g in all_goals() if not mine or s != mine[0]]
+    print(json.dumps({
+        "version": VIEW_VERSION,
+        "now": stamp(now),
+        "workspace": str(Path(".").resolve()),
+        "session": SESSION,
+        "goal": goal_view(*mine, now) if mine else None,
+        "others": others,
+    }, ensure_ascii=False))
+
+
 # --- arguments ------------------------------------------------------------------------------------
 
 def main() -> None:
@@ -869,7 +1081,8 @@ def main() -> None:
     p.add_argument("--round-hold", type=float, default=DEFAULTS["rounds"]["holdHours"])
     p.set_defaults(func=cmd_init)
 
-    for name, func in (("show", cmd_show), ("status", cmd_status), ("active", cmd_active), ("list", cmd_list)):
+    for name, func in (("show", cmd_show), ("status", cmd_status), ("active", cmd_active), ("list", cmd_list),
+                       ("view", cmd_view)):
         sub.add_parser(name).set_defaults(func=func)
     p = sub.add_parser("claim")
     p.add_argument("--slug", dest="slug", required=True)

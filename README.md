@@ -29,6 +29,7 @@ Before this skill, two MemoryPage sessions ran this way by hand. One ran six del
 6. **Promotion.** It's prepared, then put to the user as a question: the test environment is shared, and a promotion carries everyone's `main`.
 7. **Open questions.** Every one of deliver's stops becomes a question that parks only what it blocks. At a check-in the user gets a status of up to 15 lines, then the questions one at a time, each with context and a recommendation.
 8. **Staying alive.** A Stop hook in the skill's frontmatter catches a turn that ends too early. A heartbeat every 30 minutes, a session cron job, relaunches hung or stopped work, and resumes after a usage limit or the daily pace's wait. The pace defaults to 20% of the weekly limit per working day.
+9. **The goal view (optional).** A Claude Code mod in `pursue/view/` draws a pane beside the chat, in Claude Desktop's right sidebar: the goal, the open question with a button per option and the recommended one marked, the batches, the next merge round, usage against the cap, and recent events. It reads `goal.py view` every 15 seconds while the goal is live and again after each goal or deliver script, so the pane is current between check-ins. A press sends the answer as a prompt in the user's name rather than writing it into `goal.json`, so the orchestrator applies it the same way as an answer typed in the chat: ticket comments, briefs, `brief.md`. The mod runs where the session runs, so for Claude Desktop on a Mac with sessions on a devbox it goes on the devbox. `/pursue setup` offers it.
 
 ### Commands
 
@@ -36,7 +37,8 @@ Before this skill, two MemoryPage sessions ran this way by hand. One ran six del
 |---|---|
 | `/pursue <goal>`, or the user's own sentence | the whole goal, resumable from `.deliver/goals/<slug>/` |
 | `status` in a goal session | the status and the open questions, one at a time |
-| `/pursue setup` | the goal roles, the profile's Goals section, the allow rule for merge authority, the review bot's CLI |
+| `/pursue setup` | the goal roles, the profile's Goals section, the allow rule for merge authority, the review bot's CLI, and the goal view on the user's yes |
+| `/pursue-view`, with the goal view loaded | opens the goal view again |
 
 ## deliver: design
 
@@ -207,5 +209,6 @@ skills/engineering/pursue/
   SKILL.md                 commands, words, principles, and the Stop hook in its frontmatter
   agents/openai.yaml       interface shim for the installer
   reference/               the goal playbook and setup
-  scripts/                 goal state (questions, cap, merge rounds, lock, heartbeat) and the Stop hook
+  scripts/                 goal state (questions, cap, merge rounds, lock, heartbeat, event log, the view's document) and the Stop hook
+  view/                    the goal view, an optional Claude Code mod: manifest, hooks module and its test, state contract
 ```

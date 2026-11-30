@@ -16,7 +16,7 @@ hooks:
 |---|---|---|
 | `<goal>` (the default) | `reference/goal.md` | the goal written down, the missing tickets filed, every ticket built, reviewed, merged in rounds and running in the goal's environment; open questions gathered for check-ins; a final report |
 | `status`, or any message in a goal session that isn't an answer or an instruction | `reference/goal.md`, Check-ins | a status of up to 15 lines, then the open questions one at a time |
-| `setup` | `reference/setup.md` | the workspace's goal roles, the profile's Goals section, the allow rule for merge authority, the review bot's CLI, the Stop hook check |
+| `setup` | `reference/setup.md` | the workspace's goal roles, the profile's Goals section, the allow rule for merge authority, the review bot's CLI, the Stop hook check, and the goal view when the user wants it |
 
 ## Words
 
@@ -30,6 +30,7 @@ The full glossary is `CONTEXT.md` in the skills repository. The ones this skill 
 - **Parked**: a ticket or batch waiting on an open question. Work goes on around it.
 - **Completely blocked**: nothing left that can move until the user answers or acts. The only state in which the session ends its turn to wait for them.
 - **Check-in**: the user coming into the session: a short status, then the open questions one at a time.
+- **Goal view**: an optional pane beside the chat (`view/`, a Claude Code mod) that shows the goal as it moves and answers a question with a press, sent as the user's message.
 - **Merge authority**: the user's permission to vote on and complete pull requests into the integration branch. On unless they say otherwise; only a message that names it ends it.
 - **Merge round**: every ready batch pull request completed back to back, backend first, so they share one deploy.
 - **Stacked batch**: a batch branched from an earlier batch's reviewed head before that batch merges.
