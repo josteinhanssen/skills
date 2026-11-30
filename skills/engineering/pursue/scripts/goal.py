@@ -72,7 +72,9 @@ the view shows as Recent.
 turn ends at once. Exit 10: act on the lines printed.
 
 `capacity` says whether this goal may start a ticket (ADR 0007): only while fewer tickets are
-`building` across every open goal on the machine than deliver's `slot.py count` prints. Every write
+`building` across every active goal on the machine than deliver's `slot.py count` prints. A parked
+ticket, a ticket in a parked batch and a paused or blocked goal's tickets have no agent at work, so
+they don't count: pausing a goal frees its share. Every write
 notes its workspace in the slot directory's `goal-workspaces`, so goals in other workspaces count
 too. Exit 0 when a ticket may start; 3 when none may, with the tickets building listed.
 """
@@ -1099,7 +1101,8 @@ def machine_slots() -> int:
 
 
 def building_tickets() -> list[tuple[str, str, str]]:
-    """(workspace, goal, ticket) for each ticket building in an open goal on this machine."""
+    """(workspace, goal, ticket) for each ticket at work in an active goal on this machine: building, and
+    neither it nor its batch parked."""
     places = {str(Path.cwd().resolve())}
     listed = slot_dir() / "goal-workspaces"
     if listed.exists():
@@ -1111,11 +1114,16 @@ def building_tickets() -> list[tuple[str, str, str]]:
                 goal = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            if goal.get("phase") == "done":
+            if goal.get("phase") != "active":
                 continue
+            batches = goal.get("batches") or {}
             for ticket, value in (goal.get("tickets") or {}).items():
-                if isinstance(value, dict) and value.get("state") == "building":
-                    found.append((place, path.parent.name, ticket))
+                if not isinstance(value, dict) or value.get("state") != "building" or value.get("parkedOn"):
+                    continue
+                batch = batches.get(value.get("batch") or "")
+                if isinstance(batch, dict) and batch.get("parkedOn"):
+                    continue
+                found.append((place, path.parent.name, ticket))
     return found
 
 

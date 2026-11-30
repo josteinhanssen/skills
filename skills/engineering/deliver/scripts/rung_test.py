@@ -129,6 +129,38 @@ class RungTest(unittest.TestCase):
         self.assertTrue(out.startswith("2\tunit backend"))
         self.assertIn("5 of 9 test files are affected", err)
 
+    def test_affected_picks_the_tests_that_name_a_changed_helper(self):
+        self.write("Tests/Builders.cs", "class NoticeBuilder {}")
+        self.write("Tests/Filler3Tests.cs", "class Filler3Tests { NoticeBuilder b; }")
+        self.commit("a helper")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("Tests/Builders.cs", "class NoticeBuilder { int changed; }")
+        self.assertEqual(self.rung("backend", "affected", "--set", f"base={base}")[1],
+                         "1\taffected backend\techo affected Name~Builders|Name~Filler3Tests")
+
+    def test_affected_falls_back_when_a_shared_or_source_file_is_deleted(self):
+        (self.repo / "src" / "Bar.cs").unlink()
+        out, err = self.rung("backend", "affected", "--set", f"base={self.base}")[1:]
+        self.assertTrue(out.startswith("2\tunit backend"))
+        self.assertIn("src/Bar.cs was deleted", err)
+
+    def test_affected_falls_back_when_a_changed_file_declares_nothing(self):
+        self.write("src/Program.cs", "System.Console.WriteLine(1);")
+        out, err = self.rung("backend", "affected", "--set", f"base={self.base}")[1:]
+        self.assertTrue(out.startswith("2\tunit backend"))
+        self.assertIn("src/Program.cs declares no name", err)
+
+    def test_affected_works_from_a_subdirectory(self):
+        self.write("src/Bar.cs", "public class Bar { int changed; }")
+        result = subprocess.run([sys.executable, str(HERE / "rung.py"), "backend", "affected", "--set", f"base={self.base}"],
+                                cwd=self.repo / "src", env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.stdout.strip(), "1\taffected backend\techo affected Name~BarTests")
+
+    def test_run_quiet_rung_without_arguments_says_why(self):
+        result = self.run_script("run-quiet.sh", "--rung", "backend")
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("rung.py <repository> <rung>", result.stderr)
+
     def test_affected_runs_nothing_when_no_source_changed(self):
         self.write("README.md", "only docs")
         status, out, err = self.rung("backend", "affected", "--set", f"base={self.base}")

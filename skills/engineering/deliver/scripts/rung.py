@@ -157,9 +157,12 @@ def resolve(repository: str, rung: str, values: dict[str, str]) -> tuple[int, st
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] in ("-h", "--help"):
+    if argv[:1] in (["-h"], ["--help"]):
         print(__doc__)
-        return 0 if argv[:1] in (["-h"], ["--help"]) else EX_USAGE
+        return 0
+    if len(argv) < 2:
+        print(f"rung: usage: {__doc__.splitlines()[3].strip()}", file=sys.stderr)
+        return EX_USAGE
     repository, rung, rest = argv[0], argv[1], argv[2:]
     values: dict[str, str] = {}
     while rest:

@@ -98,12 +98,12 @@ class SlotTest(unittest.TestCase):
         self.assertGreaterEqual(spans["small"][0], spans["big"][0])
         self.assertIn("big waits for 2 of 2 slots", big_err)
 
-    def history(self, *runs: tuple[str, int]) -> None:
-        """Earlier runs in runs.log: (label, seconds it ran)."""
+    def history(self, *runs: tuple) -> None:
+        """Earlier runs in runs.log: (label, seconds it ran[, peak MiB])."""
         slots = self.dir / "slots"
         slots.mkdir(exist_ok=True)
-        lines = ["\t".join(["2026-11-30T10:00:00", label, "1", "0", str(ran), "100", "0", "/tmp", f"earlier {label}", "1.0"])
-                 for label, ran in runs]
+        lines = ["\t".join(["2026-11-30T10:00:00", run[0], "1", "0", str(run[1]), str(run[2] if len(run) > 2 else 100), "0",
+                            "/tmp", f"earlier {run[0]}", "1.0"]) for run in runs]
         (slots / "runs.log").write_text("\n".join(lines) + "\n")
 
     def test_a_short_job_runs_out_of_turn_when_it_ends_before_the_big_one_could_start(self):
@@ -135,6 +135,38 @@ class SlotTest(unittest.TestCase):
         spans = self.spans()
         self.assertGreaterEqual(spans["long"][0], spans["big"][0])
 
+    def test_a_holder_counts_as_ending_after_its_shortest_run(self):
+        self.history(("first", 10), ("first", 2), ("middle", 5))
+        first = self.start("first", 2.5)
+        time.sleep(0.4)
+        big = self.start("big", 0.3, "--slots", "2")
+        time.sleep(0.4)
+        middle = self.start("middle", 0.3)
+        self.finish(first)
+        self.finish(big)
+        self.finish(middle)
+        self.assertGreaterEqual(self.spans()["middle"][0], self.spans()["big"][0])
+
+    def test_a_default_label_borrows_no_other_commands_history(self):
+        self.history(("first", 3), (f"{sys.executable} -c", 1))
+        first = self.start("first", 3.0)
+        time.sleep(0.4)
+        big = self.start("big", 0.3, "--slots", "2")
+        time.sleep(0.4)
+        unlabelled = subprocess.Popen([sys.executable, str(SLOT), "--", sys.executable, "-c", JOB, str(self.log),
+                                       "unlabelled", "0.3"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.finish(first)
+        self.finish(big)
+        self.finish(unlabelled)
+        self.assertGreaterEqual(self.spans()["unlabelled"][0], self.spans()["big"][0])
+
+    def test_a_label_that_peaked_high_takes_more_slots_for_a_new_command(self):
+        self.history(("affected frontend", 30, 9000))
+        result = subprocess.run([sys.executable, str(SLOT), "--label", "affected frontend", "--", "true"], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("affected frontend takes 2 slots, not 1", result.stderr)
+
     def test_a_job_with_no_history_keeps_its_turn(self):
         self.history(("first", 2))
         first = self.start("first", 2.0)
@@ -153,6 +185,7 @@ class SlotTest(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, slot.EX_TEMPFAIL)
         self.assertIn("busy waits for the load average", result.stderr)
+        self.assertIn("the load average stayed at or above 0", result.stderr)
 
     def test_the_log_records_the_load_average_at_the_start(self):
         result = subprocess.run([sys.executable, str(SLOT), "--label", "logged", "--", "true"], env=self.env, timeout=30)

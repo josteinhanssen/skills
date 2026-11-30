@@ -26,15 +26,24 @@ class CapacityTest(unittest.TestCase):
         self.goal(self.here, "mine", "active", {"T-1": "building", "T-2": "merged"})
         self.goal(self.there, "theirs", "active", {"T-3": "building"})
         self.goal(self.there, "finished", "done", {"T-4": "building"})
+        self.goal(self.there, "resting", "paused", {"T-6": "building"})
+        self.goal(self.here, "asking", "active", {"T-7": "building", "T-8": "building", "T-9": "building"},
+                  parked={"T-7": "Q1"}, batches={"b": {"parkedOn": "Q2"}}, in_batch={"T-8": "b", "T-9": "c"})
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def goal(self, workspace: Path, slug: str, phase: str, tickets: dict[str, str]) -> None:
+    def goal(self, workspace: Path, slug: str, phase: str, tickets: dict[str, str], parked: dict | None = None,
+             batches: dict | None = None, in_batch: dict | None = None) -> None:
         path = workspace / ".deliver" / "goals" / slug / "goal.json"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"phase": phase, "owner": "session-there",
-                                    "tickets": {t: {"state": s} for t, s in tickets.items()}}))
+        records = {t: {"state": s} for t, s in tickets.items()}
+        for ticket, question in (parked or {}).items():
+            records[ticket]["parkedOn"] = question
+        for ticket, batch in (in_batch or {}).items():
+            records[ticket]["batch"] = batch
+        path.write_text(json.dumps({"phase": phase, "owner": "session-there", "tickets": records,
+                                    "batches": batches or {}}))
 
     def goal_py(self, workspace: Path, *args: str, slots: str = "3") -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(GOAL), *args], cwd=workspace, env=dict(self.env, DELIVER_SLOTS=slots),
@@ -43,19 +52,24 @@ class CapacityTest(unittest.TestCase):
     def test_counts_only_this_workspace_until_another_has_written(self):
         result = self.goal_py(self.here, "capacity")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 ticket building across 1 goal on this machine, 3 slots: 2 more may start", result.stdout)
+        self.assertIn("2 tickets building across 2 goals on this machine, 3 slots: 1 more may start", result.stdout)
+        self.assertIn("T-9 (asking,", result.stdout)
+        self.assertNotIn("T-7", result.stdout)
+        self.assertNotIn("T-8", result.stdout)
 
     def test_a_write_in_another_workspace_makes_its_goals_count(self):
         self.assertEqual(self.goal_py(self.there, "--slug", "theirs", "ticket", "T-5", "set", "state=queued").returncode, 0)
         result = self.goal_py(self.here, "capacity")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("2 tickets building across 2 goals on this machine, 3 slots: 1 more may start", result.stdout)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("3 tickets building across 3 goals on this machine, 3 slots: start none until one is merged",
+                      result.stdout)
         self.assertIn("T-3 (theirs,", result.stdout)
         self.assertNotIn("T-4", result.stdout)
+        self.assertNotIn("T-6", result.stdout)
 
     def test_exit_3_when_the_machine_is_full(self):
         self.goal_py(self.there, "--slug", "theirs", "ticket", "T-5", "set", "state=queued")
-        result = self.goal_py(self.here, "capacity", slots="2")
+        result = self.goal_py(self.here, "capacity", slots="3")
         self.assertEqual(result.returncode, 3)
         self.assertIn("start none until one is merged", result.stdout)
 

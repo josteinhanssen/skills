@@ -34,9 +34,12 @@ runs in runs.log, so a run the profile hasn't measured yet is sized right from i
 Jobs go in the order they asked, so a job that needs every slot isn't starved by small ones. The
 first in line takes its slots only when all of them are free at once, so it never holds one idle
 while it waits for the rest. A job behind it may **backfill** (ADR 0007): take free slots out of turn
-when the last five runs under its label say it ends before the first in line could start, judged
-from when the holders that first in line waits for are due to end. A job whose label has no runs
-yet, or that waits behind a holder whose end can't be told, keeps its turn. A slot is an flock on
+when the longest of the last five runs under its label says it ends before the first in line could
+start, judged from when the holders that first in line waits for are due to end at the soonest (the
+shortest of their own last five runs). A job keeps its turn when its label has no runs yet, when it
+waits behind a holder whose end can't be told, or when it gave no --label: the default label, the
+first two words of the command, covers too many commands, so such a job's history is its exact
+command's. A label's runs also size its slots, as a command's do. A slot is an flock on
 a file in DELIVER_SLOT_DIR (default ~/.cache/deliver/slots), so a slot whose holder dies, even
 killed with SIGKILL, is free at once. The command runs with DELIVER_SLOT_HELD set, and a slot.py
 inside it runs its command directly, so run-quiet.sh inside slot.py, or a test runner's own web
@@ -313,8 +316,9 @@ class Slots:
 
     def backfill(self, need: int, record: dict) -> bool:
         """Take free slots out of turn when this job's runs say it ends before the first in line could
-        start. The first in line can start once enough of the holders it waits for have ended; a holder
-        whose end can't be told counts as ending now, which leaves no room to backfill."""
+        start. The first in line can start once enough of the holders it waits for have ended, each at the
+        soonest its runs have taken; a holder whose end can't be told counts as ending now, which leaves
+        no room to backfill."""
         estimate = record.get("estimate")
         if estimate is None:
             return False
@@ -336,8 +340,8 @@ class Slots:
             ends: dict[object, tuple[float, int]] = {}
             for _, holder in slots:
                 if holder:
-                    known = holder.get("estimate") is not None and holder.get("since")
-                    end = holder["since"] + holder["estimate"] if known else now
+                    known = holder.get("shortest") is not None and holder.get("since")
+                    end = holder["since"] + holder["shortest"] if known else now
                     ends[holder.get("pid")] = (end, int(holder.get("slots", 1)))
             freed, start = 0, None
             for end, count in sorted(ends.values()):
@@ -345,7 +349,7 @@ class Slots:
                 if freed >= missing:
                     start = end
                     break
-            if start is None or now + estimate > start:
+            if start is None or now + estimate >= start:
                 return False
             if not self.take_together(need, record, free):
                 return False
@@ -401,29 +405,32 @@ def tree_rss_bytes(root: int) -> int:
     return total
 
 
-def learned(directory: Path, command: str) -> tuple[int, int]:
-    """The slots the biggest peak of this command's last runs needs, and that peak in bytes."""
+def learned(directory: Path, command: str, label: str | None = None) -> tuple[int, int]:
+    """The slots the biggest peak needs among this command's last runs and, given a label, that label's
+    (a rung's command changes with its placeholders), and that peak in bytes."""
     path = directory / "runs.log"
     if not path.exists():
         return 0, 0
-    peaks = []
+    by_command, by_label = [], []
     for line in path.read_text().splitlines():
         fields = line.split("\t")
-        if len(fields) >= 9 and fields[8] == command and fields[5].isdigit():
-            peaks.append(int(fields[5]) * 1024 * 1024)
-    peak = max(peaks[-LEARN_FROM_RUNS:], default=0)
+        if len(fields) >= 9 and fields[5].isdigit():
+            if fields[8] == command:
+                by_command.append(int(fields[5]) * 1024 * 1024)
+            if label is not None and fields[1] == label:
+                by_label.append(int(fields[5]) * 1024 * 1024)
+    peak = max(by_command[-LEARN_FROM_RUNS:] + by_label[-LEARN_FROM_RUNS:], default=0)
     return -(-peak // (SLOT_GIB * GIB)), peak
 
 
-def typical_seconds(directory: Path, label: str) -> int | None:
-    """The longest of the last runs under this label, which backfill takes as this run's length; None
-    when the label has no runs yet."""
+def run_lengths(directory: Path, label: str, command: str | None) -> list[int]:
+    """How long the last runs under this label took, in seconds; with a command, only that command's."""
     path = directory / "runs.log"
     if not path.exists():
-        return None
+        return []
     ran = [int(fields[4]) for fields in (line.split("\t") for line in path.read_text().splitlines())
-           if len(fields) >= 9 and fields[1] == label and fields[4].isdigit()]
-    return max(ran[-LEARN_FROM_RUNS:]) if ran else None
+           if len(fields) >= 9 and fields[1] == label and fields[4].isdigit() and command in (None, fields[8])]
+    return ran[-LEARN_FROM_RUNS:]
 
 
 def append_log(directory: Path, fields: list[str]) -> None:
@@ -461,6 +468,7 @@ def run(argv: list[str]) -> int:
     if not args or need < 1 or wait_minutes < 0:
         print(f"slot: {'no command' if not args else '--slots takes 1 or more, --wait 0 or more'}\n{USAGE}", file=sys.stderr)
         return EX_USAGE
+    explicit = bool(label)
     label = label or " ".join(args[:2])
 
     if os.environ.get("DELIVER_SLOT_HELD"):
@@ -469,20 +477,24 @@ def run(argv: list[str]) -> int:
     directory = slot_dir()
     count, _ = slot_count()
     command = shlex.join(args)
-    grown, grown_peak = learned(directory, command)
+    grown, grown_peak = learned(directory, command, label if explicit else None)
     if grown > need:
         print(f"slot: {label} takes {min(grown, count)} slots, not {need}: its last runs peaked at "
               f"{grown_peak / GIB:.1f} GiB", file=sys.stderr, flush=True)
     need = min(max(need, grown), count)
+    lengths = run_lengths(directory, label, None if explicit else command)
     record = {"pid": os.getpid(), "label": label, "slots": need, "cwd": os.getcwd(), "since": time.time(),
-              "estimate": typical_seconds(directory, label)}
+              "estimate": max(lengths, default=None), "shortest": min(lengths, default=None)}
     slots = Slots(directory, count)
     asked = time.time()
     deadline = asked + wait_minutes * 60 if wait_minutes > 0 else None
     if not slots.acquire(need, record, deadline):
         now = time.time()
         busy = [describe(holder, now) for _, holder in holders(directory, count) if holder is not None]
-        print(f"slot: no slot came free for {label} within {duration(now - asked)}; held by {'; '.join(busy) or 'none'}. "
+        load, limit = load_average(), load_limit()
+        why = (f"the load average stayed at or above {limit:g} ({load:.1f} now)" if load is not None and load >= limit
+               else f"held by {'; '.join(busy) or 'none'}")
+        print(f"slot: no slot came free for {label} within {duration(now - asked)}; {why}. "
               "Run it again later, through slot.py; never outside it.", file=sys.stderr)
         return EX_TEMPFAIL
     if slots.out_of_turn:
