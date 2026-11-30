@@ -102,9 +102,21 @@ Every build, test run, typecheck, dependency install and dev server runs through
 
 - The count comes from installed memory: 75% of it, less 8 GiB for the sessions, Docker and the desktop, in slots of 4 GiB. That's 3 slots on the 30 GiB devbox, 6 with its second stick, and 1 on a 16 GB Mac. `slot.py count` prints it, and `DELIVER_SLOTS` sets it instead.
 - A command takes one slot, the profile's Slots for its rung, or more when its last runs peaked higher. `slot.py status` shows who holds each slot, who waits, and the last runs with their peak memory.
-- A pursue goal builds no more tickets at once than there are slots. A plain run builds a second ticket only when there is more than one.
+- The goals on a machine together build no more tickets at once than there are slots (`goal.py capacity`). A plain run builds a second ticket only when there is more than one.
+- The first in line takes its slots all at once, and a short rung run behind it may **backfill**: take free slots out of turn when its earlier runs say it ends before the first in line could start. No command starts while the load average is at the core count.
 
 It came from 2026-11-30, when seven agents from a goal and a deliver run tested at once on the devbox. Four Vitest runs in turn reached 12 to 13 GB, and the box stopped answering for half an hour.
+
+### Where tests run
+
+ADR [0007](docs/adr/0007-tests-run-where-they-cost-least.md) spends the slots on runs that find something new:
+
+- An implementer runs its targeted rung while it builds and, at the end, its **affected rung**: the tests that exercise the files it changed (`scripts/affected.py`), or the unit rung when it changed shared code. Quick implementers and fixers do the same.
+- The **merge check** runs the whole unit rung on every merged head, so each ticket gets one whole-suite run, on the code that lands.
+- A batch's full rung runs in the host's validation pipelines where the profile names them, beside the final review and the local bot review; only what the pipelines don't cover runs on the machine.
+- Agents run rungs by name (`run-quiet.sh --rung <repository> <rung>`), so a rung's runs share one label and its history.
+
+On 2026-11-30 three goals' heavy commands waited 1,932 minutes for a slot and ran for 281. Whole-suite runs took three quarters of the slot time, and targeted runs, the TDD loop, waited ten minutes each.
 
 ### Commands
 

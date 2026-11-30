@@ -74,14 +74,14 @@ Check the workspace (`reference/setup.md`, Check). A missing piece that only the
 The goal moves when you start work: a batch whose tickets are unblocked, the next ticket of a building batch, a merge round, a promotion. Each time a workflow returns, a check finishes or a question is answered, take the next step that can move. When everything left waits for a time, such as the next merge round, record `goal.py wait --until <time> --reason "<why>"` and end the turn.
 
 - **At most two batches build at once**, in separate areas. A parked batch doesn't count toward the two, nor does a ready batch waiting for its merge round.
-- **No more tickets building at once than the machine has slots.** Across the goal's batches, start a ticket only while fewer are building than `DELIVER/scripts/slot.py count` prints: 3 on a 30 GiB machine, 6 on 46 GiB, and still at most two per batch. Every agent's builds and tests take a slot (run.md, Heavy jobs share the machine's slots), so an implementer past that count would spend its time waiting. Fixers, reviewers and the clerk don't count.
+- **No more tickets building on the machine than it has slots.** Run `goal.py capacity` before you start a ticket. It counts the tickets at work across every active goal on the machine, other workspaces' included (a parked ticket or batch and a paused goal don't count), against `DELIVER/scripts/slot.py count`: 3 on a 30 GiB machine, 6 on 46 GiB. Exit 3 means start none until one is merged; still at most two per batch. Three goals each starting as many tickets as there were slots ran nine implementers on three slots on 2026-11-30, and each waited ten minutes for every test run (ADR 0007). Fixers, reviewers and the clerk don't count.
 - **Each batch has its own root.** `goal.py root <batch slug> --lane <lane> [--stacked-on <batch slug>]` prints its path.
 - **Ticket states.** Record each ticket's batch with `goal.py ticket <id> set batch=<slug> state=building`, and then `state=merged` once it is merged into the batch branch.
 - **Stacked batches.**
   - Branch the batch branch from the earlier batch's reviewed head (its `reviewedHead` in that batch's root) instead of from `origin/<into>`, and record that head as `baseHead`, so the final review reads only this batch.
   - Its pull request opens only after the earlier batch has merged. Before that, merge `origin/<into>` into the scratch worktree as run.md 5.1 does, push, and record the new `reviewedHead`. A conflict goes to a fixer as `merge fix`.
   - If the earlier batch is reverted, park this one on the same question.
-- **Full test rungs** take the workspace lock. Run `goal.py lock acquire --name full-rung --holder <batch slug>` before run.md 5.1's full rung (and before a quick batch's), and `release` with the same holder after it. When someone else holds the lock, run the rung after they finish, or at the next heartbeat. The rung itself runs through `run-quiet.sh --slots <the full rung's Slots>`, as run.md 5.1 says: the lock keeps two of this workspace's rungs apart, and the slots keep them within the machine's memory alongside every other session's work.
+- **Full test rungs** take the workspace lock. Run `goal.py lock acquire --name full-rung --holder <batch slug>` before the local part of run.md 5.1's full rung (and of a quick batch's), and `release` with the same holder after it. Batch pipelines run on the host and take no lock. When someone else holds the lock, run the rung after they finish, or at the next heartbeat. The rung itself runs through `run-quiet.sh --rung <repository> <full or full-local>`, as run.md 5.1 says: the lock keeps two of this workspace's rungs apart, and the slots keep them within the machine's memory alongside every other session's work.
 - **Usage.** After every ticket, read usage and run `goal.py cap`.
   - Exit 3 means the day's cap is reached. Start no new ticket, and let running tickets finish. Batches whose tickets are all merged go on through review and delivery, as run.md's cap rule says.
   - Then run `goal.py wait --cap --until <the next working day's start> --reason "daily cap"`. The cap wait stops only new tickets: the heartbeat and the Stop hook keep batches already in flight moving.
@@ -100,6 +100,7 @@ Run.md from the batch's root, steps 2 to 6, with these changes:
 - **Step 1.** There is no budget question. After `state.py init` (step 3), run `batch set weeklyAtStart=<the weekly percentage now> weeklyCap=<today's cap> lane=deliver goal=<goal slug> mergeConsent=yes`, adding `stackedOn=<slug>` for a stacked batch. The root's `notes.md` points at `GOAL/notes.md` instead of copying it.
 - **The brief.** When the batch has no ADR, briefs name `GOAL/brief.md` where they would name the ADR. The scope test counts the goal's tickets (`tickets.md` in each root, plus `GOAL/goal.json`) against the goal's outcome (ADR 0004).
 - **A ticket that came from a quick batch** (NOT QUICK) has its earlier attempt on `wip/<its quick branch>`. Name that branch in the implementer's brief as something to read, not to build on.
+- **Step 5.** The local bot review runs beside the final reviewers, on the same head: start it at 5.1 with **Delivering a batch**, step 1's command, and save its output there. Sort it at 5.3 as **Delivering a batch**, step 2 says, except that its valid in-scope findings go to the fix round's one fixer with the reviewers' findings, so the bot gets no fixer of its own (ADR 0007).
 - **BLOCKED, a dispute that would change a decision, a failure after its one attempt** (run.md steps 4, 6 and 8): each becomes an open question that parks the ticket or the batch. None is a stop.
 - **Liveness.** An agent the user killed from the background tasks is relaunched as a continuation at the next heartbeat. Run.md would ask first; a goal session doesn't. Say so in the next status. The user makes it stay stopped by parking the ticket or pausing the goal.
 
@@ -125,7 +126,7 @@ From the batch's root:
    - an open deliver batch opens its pull requests, so both are ready within the round's hold;
    - no other batch is open, every ticket it started is merged, and no other quick ticket can start.
 4. **Delivery.** There is no final review and no fix round.
-   - Run the profile's full rung in each scratch worktree, under the `full-rung` lock and through `run-quiet.sh --slots <the full rung's Slots>`.
+   - Run the full rung as run.md 5.1 does: the batch pipelines where the profile names them, and the local rung in each scratch worktree under the `full-rung` lock, through `run-quiet.sh --rung <repository> <full or full-local>`. A failing check goes to one fixer (step `check fix`, phase `Bot review`), whose branch merges as the bot fix's does.
    - Record each repository's `reviewedHead` (its batch head) and `state.py batch set phase=delivering`.
    - Then go on to **Delivering a batch**.
 
@@ -133,7 +134,7 @@ From the batch's root:
 
 This replaces run.md step 7.1 to 7.3, for both lanes. It starts with the batch in `delivering` and each repository's `reviewedHead` recorded.
 
-1. **The bot's review, before the pull request.** In each scratch worktree, run the profile's local bot review with the integration branch as base, and save its output to `.deliver/<slug>/bot-review.md` in the root. When the profile has none, the CLI is rate-limited, or it fails:
+1. **The bot's review, before the pull request.** A deliver batch's ran beside its final review (Deliver-lane batches, Step 5): go to step 3. For a quick batch, in each scratch worktree, run the profile's local bot review with the integration branch as base, and save its output to `.deliver/<slug>/bot-review.md` in the root. When the profile has none, the CLI is rate-limited, or it fails:
    - for a quick batch, launch `deliver-stand-in-reviewer` on `baseHead..reviewedHead` (step `stand-in`, phase `Bot review`), and save its report the same way;
    - for a deliver batch, the final review stands. Note in the pull request description that the bot's local review didn't run.
 2. **Sort what it found** with the scope test.
