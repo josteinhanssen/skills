@@ -2,7 +2,7 @@
 # Merge a ticket branch into the batch branch, verify, and push.
 #
 # Usage: merge-ticket.sh --scratch <worktree> --ticket-branch <branch> --ticket <id> --title <title>
-#                         [--check "<command>"]... [--slots <n>] [--remote origin] [--estimate <production lines>]
+#                         [[--slots <n>] --check "<command>"]... [--remote origin] [--estimate <production lines>]
 #
 # Runs inside <worktree>, which must already be checked out on the batch branch. Records the
 # batch head H before merging. If H is already an ancestor of the ticket branch (merge-base of
@@ -12,8 +12,10 @@
 #   1. `git merge --no-ff <ticket-branch> -m "<id>: <title>"`. On conflict: `git merge --abort`,
 #      exit 10.
 #   2. `verify-head.sh HEAD`, resolved next to this script. On the slow path, every --check also
-#      runs, through run-quiet.sh, in <worktree>, holding --slots of the machine's heavy-job slots
-#      (default 1; the profile's Slots column for the rung, slot.py says why).
+#      runs, through run-quiet.sh, in <worktree>, holding the machine's heavy-job slots that the
+#      last --slots before it gives (default 1): the profile's Slots for that rung. So
+#      `--slots 3 --check "<unit rung>" --slots 1 --check "<typecheck>"` holds 3 slots for the
+#      unit rung and 1 for the typecheck.
 #   3. Any failure in step 2: `git reset --hard H`, exit 11, and the failing check is named.
 #   4. Success: push HEAD to the batch branch on --remote (default origin) and print one line:
 #      merged <id> <new head sha> (fast path|checks ran)
@@ -37,6 +39,7 @@ REMOTE="origin"
 ESTIMATE=""
 SLOTS=1
 CHECKS=()
+CHECK_SLOTS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,8 +47,11 @@ while [ $# -gt 0 ]; do
     --ticket-branch) TICKET_BRANCH="$2"; shift 2;;
     --ticket) TICKET="$2"; shift 2;;
     --title) TITLE="$2"; shift 2;;
-    --check) CHECKS+=("$2"); shift 2;;
-    --slots) SLOTS="$2"; shift 2;;
+    --check) CHECKS+=("$2"); CHECK_SLOTS+=("$SLOTS"); shift 2;;
+    --slots)
+      SLOTS="$2"
+      case "$SLOTS" in ''|*[!0-9]*) echo "--slots takes a whole number" >&2; exit 99;; esac
+      shift 2;;
     --remote) REMOTE="$2"; shift 2;;
     --estimate) ESTIMATE="$2"; shift 2;;
     *) echo "unknown option $1" >&2; exit 99;;
@@ -59,7 +65,6 @@ if [ -z "$TITLE" ]; then echo "--title is required" >&2; exit 99; fi
 if [ ! -x "$VERIFY_HEAD" ]; then echo "$VERIFY_HEAD not found or not executable" >&2; exit 99; fi
 if [ ! -x "$RUN_QUIET" ]; then echo "$RUN_QUIET not found or not executable" >&2; exit 99; fi
 case "$ESTIMATE" in ''|*[!0-9]*) [ -n "$ESTIMATE" ] && { echo "--estimate takes a whole number of lines" >&2; exit 99; };; esac
-case "$SLOTS" in ''|*[!0-9]*) echo "--slots takes a whole number" >&2; exit 99;; esac
 
 cd "$WORKTREE" || { echo "cannot cd to $WORKTREE" >&2; exit 98; }
 
@@ -86,8 +91,9 @@ if ! "$VERIFY_HEAD" HEAD; then
 fi
 
 if [ -z "$FAILED" ] && [ "$FAST" = "0" ] && [ ${#CHECKS[@]} -gt 0 ]; then
-  for cmd in "${CHECKS[@]}"; do
-    if ! "$RUN_QUIET" --slots "$SLOTS" "$cmd" bash -c "$cmd"; then
+  for i in "${!CHECKS[@]}"; do
+    cmd=${CHECKS[$i]}
+    if ! "$RUN_QUIET" --slots "${CHECK_SLOTS[$i]}" "$cmd" bash -c "$cmd"; then
       FAILED="$cmd"
       break
     fi

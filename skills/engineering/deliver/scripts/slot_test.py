@@ -185,5 +185,37 @@ class SlotTest(unittest.TestCase):
         self.assertIn("FAIL light (exit 4", result.stderr)
 
 
+    def test_merge_ticket_gives_each_check_its_own_slots(self):
+        repo = self.dir / "repo"
+        remote = self.dir / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(repo)], check=True, capture_output=True)
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                           check=True, capture_output=True)
+
+        for name, branch in (("base", None), ("ticket", "ticket"), ("moved", None)):
+            if branch:
+                git("checkout", "-q", "-b", branch)
+            (repo / f"{name}.txt").write_text(name)
+            git("add", f"{name}.txt")
+            git("commit", "-qm", name)
+            if name == "base":
+                git("branch", "-M", "batch")
+            if branch:
+                git("checkout", "-q", "batch")
+        git("push", "-q", "origin", "batch")
+        env = dict(self.env, DELIVER_SLOTS="3")
+        result = subprocess.run(["bash", str(HERE / "merge-ticket.sh"), "--scratch", str(repo), "--ticket-branch", "ticket",
+                                 "--ticket", "T-1", "--title", "test", "--slots", "2", "--check", "true unit",
+                                 "--slots", "1", "--check", "true typecheck", "--check", "true other"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("merged T-1", result.stdout)
+        runs = [line.split("\t") for line in (self.dir / "slots" / "runs.log").read_text().splitlines()]
+        self.assertEqual([(run[1], run[2]) for run in runs], [("true unit", "2"), ("true typecheck", "1"), ("true other", "1")])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
