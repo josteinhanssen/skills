@@ -48,6 +48,10 @@ _Avoid_: quick track, light batch
 A batch that branches from an earlier batch's reviewed head, once that batch's fix round is done, instead of waiting for it to merge. When the earlier batch merges, the stacked one takes the integration branch into its own.
 _Avoid_: dependent batch, chained batch
 
+**Heavy-job slot**:
+One of a fixed number of places on the machine for a build, test run, typecheck, dependency install or dev server, worked out from installed memory and shared by every session and workspace on it. A command waits until it holds the slots it needs.
+_Avoid_: lock, semaphore, worker
+
 **Run**:
 One `/deliver` invocation, from intake until the last queued ticket is delivered or the weekly cap stops it; it may deliver several batches, and tickets it doesn't reach wait for a later run.
 _Avoid_: session, deliver session

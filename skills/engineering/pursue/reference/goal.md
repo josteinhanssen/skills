@@ -74,13 +74,14 @@ Check the workspace (`reference/setup.md`, Check). A missing piece that only the
 The goal moves when you start work: a batch whose tickets are unblocked, the next ticket of a building batch, a merge round, a promotion. Each time a workflow returns, a check finishes or a question is answered, take the next step that can move. When everything left waits for a time, such as the next merge round, record `goal.py wait --until <time> --reason "<why>"` and end the turn.
 
 - **At most two batches build at once**, in separate areas. A parked batch doesn't count toward the two, nor does a ready batch waiting for its merge round.
+- **No more tickets building at once than the machine has slots.** Across the goal's batches, start a ticket only while fewer are building than `DELIVER/scripts/slot.py count` prints: 3 on a 30 GiB machine, 6 on 46 GiB, and still at most two per batch. Every agent's builds and tests take a slot (run.md, Heavy jobs share the machine's slots), so an implementer past that count would spend its time waiting. Fixers, reviewers and the clerk don't count.
 - **Each batch has its own root.** `goal.py root <batch slug> --lane <lane> [--stacked-on <batch slug>]` prints its path.
 - **Ticket states.** Record each ticket's batch with `goal.py ticket <id> set batch=<slug> state=building`, and then `state=merged` once it is merged into the batch branch.
 - **Stacked batches.**
   - Branch the batch branch from the earlier batch's reviewed head (its `reviewedHead` in that batch's root) instead of from `origin/<into>`, and record that head as `baseHead`, so the final review reads only this batch.
   - Its pull request opens only after the earlier batch has merged. Before that, merge `origin/<into>` into the scratch worktree as run.md 5.1 does, push, and record the new `reviewedHead`. A conflict goes to a fixer as `merge fix`.
   - If the earlier batch is reverted, park this one on the same question.
-- **Full test rungs** take the workspace lock. Run `goal.py lock acquire --name full-rung --holder <batch slug>` before run.md 5.1's full rung (and before a quick batch's), and `release` with the same holder after it. When someone else holds the lock, run the rung after they finish, or at the next heartbeat.
+- **Full test rungs** take the workspace lock. Run `goal.py lock acquire --name full-rung --holder <batch slug>` before run.md 5.1's full rung (and before a quick batch's), and `release` with the same holder after it. When someone else holds the lock, run the rung after they finish, or at the next heartbeat. The rung itself runs through `run-quiet.sh --slots <the full rung's Slots>`, as run.md 5.1 says: the lock keeps two of this workspace's rungs apart, and the slots keep them within the machine's memory alongside every other session's work.
 - **Usage.** After every ticket, read usage and run `goal.py cap`.
   - Exit 3 means the day's cap is reached. Start no new ticket, and let running tickets finish. Batches whose tickets are all merged go on through review and delivery, as run.md's cap rule says.
   - Then run `goal.py wait --cap --until <the next working day's start> --reason "daily cap"`. The cap wait stops only new tickets: the heartbeat and the Stop hook keep batches already in flight moving.
@@ -124,7 +125,7 @@ From the batch's root:
    - an open deliver batch opens its pull requests, so both are ready within the round's hold;
    - no other batch is open, every ticket it started is merged, and no other quick ticket can start.
 4. **Delivery.** There is no final review and no fix round.
-   - Run the profile's full rung in each scratch worktree, under the `full-rung` lock.
+   - Run the profile's full rung in each scratch worktree, under the `full-rung` lock and through `run-quiet.sh --slots <the full rung's Slots>`.
    - Record each repository's `reviewedHead` (its batch head) and `state.py batch set phase=delivering`.
    - Then go on to **Delivering a batch**.
 

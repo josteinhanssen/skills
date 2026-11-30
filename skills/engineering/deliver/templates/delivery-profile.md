@@ -43,15 +43,17 @@ One block per repository, in delivery order (the first one's batch PR merges fir
 
 ## Test rungs
 
-| Rung | Repository | Command | Duration |
-|---|---|---|---|
-| targeted | {repo} | `{command with {file}}` | {seconds} |
-| unit | {repo} | `{command}` | {seconds} |
-| full | {repo} | `{command}` | {minutes} |
+| Rung | Repository | Command | Duration | Slots |
+|---|---|---|---|---|
+| targeted | {repo} | `{command with {file}}` | {seconds} | {1} |
+| unit | {repo} | `{command}` | {seconds} | {n} |
+| full | {repo} | `{command}` | {minutes} | {n} |
+
+- Slots: the machine's heavy-job slots (`scripts/slot.py`, about 4 GiB each) that a rung's command holds while it runs, from its peak memory run alone: {per rung, the peak and the date it was measured}. Every rung runs through `run-quiet.sh --slots <n>` or `slot.py --slots <n>`; `slot.py` takes more when the command's last runs peaked higher.
 
 - Typechecks, formatter, linters (all must pass on a final head): `{commands}`
 - Invariants (each a command that fails loudly): `{commands | none}`
-- Worker cap for an agent's multi-file run: {for example --maxWorkers=4}
+- Worker caps: the flags that keep each runner inside its rung's slots, with the peak at that cap: {for example `--maxWorkers=2` (3.1 GiB), `--workers=2` (3.8 GiB with the dev server)}
 - Known flakes and how to attribute them: {list | none}
 - Database-backed tests: {how they are marked, the switch that runs them (for example an environment variable naming a migrated database) and what the rungs do without it, e.g. report them as skipped | none}
 
@@ -59,6 +61,7 @@ One block per repository, in delivery order (the first one's batch PR merges fir
 
 - Worktree path pattern: `{repo}/.worktrees/{ticket}`; orchestrator scratch: `{repo}/.worktrees/batch-{slug}`; fixer: `{repo}/.worktrees/fix-{slug}`
 - Port ranges: {per purpose}
+- Dev servers: `{command with {port}}`; an agent starts one only through `slot.py`, on its assigned port, and stops it before it reports. A browser test's own web server runs inside its test command's slot.
 - Database naming: {pattern per ticket, fixer, correctness reviewer and batch | none}
 - Test database: create and migrate `{script command with {database} and {worktree}}`; run a command against it `{script command with {database} and {command}}`; drop `{script command with {database}}`. One script that stops at its first failed step and never prints a connection string {| none}
 - Cache directories that must be per worktree: {list}
