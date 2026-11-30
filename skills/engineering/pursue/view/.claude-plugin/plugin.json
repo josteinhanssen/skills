@@ -1,0 +1,6 @@
+{
+  "name": "pursue-view",
+  "version": "0.1.0",
+  "description": "A pane beside a pursue goal session: the goal, its open questions with answer buttons, batches and recent events, kept current.",
+  "types": "./types/index.d.ts"
+}

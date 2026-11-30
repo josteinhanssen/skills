@@ -58,6 +58,24 @@ When the workspace's AGENTS.md (or CLAUDE.md) says agents never vote on or compl
 
 Use the path the skill is installed at. The `[ -f ]` guard and `exit 0` matter: a Stop hook that exits 2 blocks every stop, and a missing script would make `python3` exit 2. The hook does nothing in a session that drives no goal. A session loads its settings when it starts, so the hook applies to the next session; until then the heartbeat alone keeps the goal going.
 
-## 5. Report
+## 5. The goal view (optional)
 
-What was found, what was asked, what was changed (agents, profile fields, settings), and what the user still has to do by hand (the bot's API key, the AGENTS.md ticket).
+The goal view is a Claude Code mod in this skill's `view/` folder. It draws a pane beside the chat (the right sidebar in Claude Desktop): the goal and its phase, the open questions one at a time with a button per option, the batches, the next merge round or wait, usage against the cap, and the goal's recent events. It reads `goal.py view` every 15 seconds while the goal is live, after each goal or deliver script the session runs, and at the end of each turn, and it raises a toast for each new open question. It opens by itself the first time a session reads a goal it drives, and `/pursue-view` opens it again. A press sends the answer as a message in the user's name (`reference/goal.md`, Answers from the goal view), so the orchestrator applies it as it applies any answer. In a project with no `.deliver/goals/` it reads nothing.
+
+A mod runs on the machine its session runs on; Claude Desktop only draws it. Install it where the sessions run:
+
+- Claude Desktop on one machine with sessions over SSH on another, such as a devbox: on the devbox.
+- Sessions that Claude Desktop runs on its own machine: on that machine.
+- Both: on both.
+
+Offer it once; it's the user's choice. With their yes, on each machine, add the installed skill's `view` folder to `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of `~/.claude/settings.json`, merged into what is there (several folders are separated by `:`):
+
+```json
+"env": { "CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/skills/pursue/view" }
+```
+
+Use the path the skill is installed at. The view runs the skill's own `scripts/goal.py`, so that machine needs the pursue skill installed and a `python3` of 3.9 or later. Sessions started after the change load it. The view lives in the skill's folder, so installing a new version of the skill updates it for the sessions started after that. To check it, run `claude plugin validate <that folder>`, then `/pursue-view` in a new session in a goal workspace: the pane opens.
+
+## 6. Report
+
+What was found, what was asked, what was changed (agents, profile fields, settings, the goal view and on which machine), and what the user still has to do by hand (the bot's API key, the AGENTS.md ticket).
