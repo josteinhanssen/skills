@@ -46,10 +46,14 @@ One block per repository, in delivery order (the first one's batch PR merges fir
 | Rung | Repository | Command | Duration | Slots |
 |---|---|---|---|---|
 | targeted | {repo} | `{command with {file}}` | {seconds} | {1} |
+| affected | {repo} | `{command with {selection}}` | {seconds} | {1} |
 | unit | {repo} | `{command}` | {seconds} | {n} |
 | full | {repo} | `{command}` | {minutes} | {n} |
+| full-local | {repo} | `{the part of the full rung the batch pipelines don't run}` {or no row} | {minutes} | {n} |
 
-- Slots: the machine's heavy-job slots (`scripts/slot.py`, about 4 GiB each) that a rung's command holds while it runs, from its peak memory run alone: {per rung, the peak and the date it was measured}. Every rung runs through `run-quiet.sh --slots <n>` or `slot.py --slots <n>`; `slot.py` takes more when the command's last runs peaked higher.
+- Slots: the machine's heavy-job slots (`scripts/slot.py`, about 4 GiB each) that a rung's command holds while it runs, from its peak memory run alone: {per rung, the peak and the date it was measured}. Agents run a rung by name, `run-quiet.sh --rung <repository> <rung> [--set <name>=<value>]`, which reads its command, a `{name}` placeholder filled by each `--set`, and its Slots from this table (the first code span in the Command cell; write a `|` inside it as `\|`); `slot.py` takes more when the command's last runs peaked higher.
+- Affected selection, {repo}: `{scripts/affected.py arguments: --sources <globs> --shared <paths that can affect any test> [--tests <dir> --names '<regex whose first group is a declared name>' --item '<the runner's filter for {stem}>' --join '<separator>']}`. The affected rung puts the selection in `{selection}`, and runs the unit rung instead when a shared path changed or the selection is too wide (ADR 0007).
+- Batch pipelines, {repo}: {the host's validation pipelines that can run on a batch branch and what they cover | none}. Queue: `{command with {branch}}`. Watch: `{command with {run}}`, done when {the field and value}. They take the full rung's place for what they cover; `full-local` runs the rest.
 
 - Typechecks, formatter, linters (all must pass on a final head): `{commands}`
 - Invariants (each a command that fails loudly): `{commands | none}`

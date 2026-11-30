@@ -24,6 +24,7 @@ Usage (run from the workspace root the delivery profile names; a batch root belo
   goal.py pause --words <the user's words> | resume
   goal.py authority end|grant --words <the user's words>
   goal.py heartbeat [--now <ISO time>]
+  goal.py capacity
 
 Commands act on this session's goal ($CLAUDE_CODE_SESSION_ID names the session); `--slug` before
 the command picks another. A goal has one owner: `init` records the session, and writes from any
@@ -69,6 +70,11 @@ the view shows as Recent.
 
 `heartbeat` records the beat and prints what the heartbeat turn has to do. Exit 0: nothing; the
 turn ends at once. Exit 10: act on the lines printed.
+
+`capacity` says whether this goal may start a ticket (ADR 0007): only while fewer tickets are
+`building` across every open goal on the machine than deliver's `slot.py count` prints. Every write
+notes its workspace in the slot directory's `goal-workspaces`, so goals in other workspaces count
+too. Exit 0 when a ticket may start; 3 when none may, with the tickets building listed.
 """
 from __future__ import annotations
 
@@ -76,7 +82,9 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta
@@ -90,6 +98,7 @@ TICKET_STATES = ("queued", "building", "merged", "delivered", "promoted", "dropp
 LANES = ("deliver", "quick")
 CHECK_STATES = ("open", "passed", "failed")
 IN_FLIGHT_PHASES = {"building", "final-review", "fixing", "delivering", "closing"}
+DELIVER_SCRIPTS = Path(__file__).resolve().parent.parent.parent / "deliver" / "scripts"
 HEARTBEAT_MAX_DAYS = 6  # session cron jobs expire after seven days
 HOOK_GRACE_MINUTES = 60
 DEFAULTS = {
@@ -186,6 +195,24 @@ def save(slug: str, goal: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(goal, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+    register_workspace()
+
+
+def slot_dir() -> Path:
+    return Path(os.environ.get("DELIVER_SLOT_DIR") or Path.home() / ".cache" / "deliver" / "slots")
+
+
+def register_workspace() -> None:
+    """Note this workspace in the machine's list, so `capacity` run from any workspace counts its goals."""
+    path = slot_dir() / "goal-workspaces"
+    here = str(Path.cwd().resolve())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if here not in (path.read_text().splitlines() if path.exists() else []):
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(here + "\n")
+    except OSError:
+        pass
 
 
 def all_goals() -> list[tuple[str, dict]]:
@@ -1061,6 +1088,50 @@ def cmd_view(args) -> None:
     }, ensure_ascii=False))
 
 
+# --- capacity -------------------------------------------------------------------------------------
+
+def machine_slots() -> int:
+    result = subprocess.run([sys.executable, str(DELIVER_SCRIPTS / "slot.py"), "count"], capture_output=True, text=True)
+    match = re.match(r"\s*(\d+)", result.stdout)
+    if result.returncode != 0 or not match:
+        sys.exit(f"can't read the slot count from {DELIVER_SCRIPTS / 'slot.py'}: {(result.stderr or result.stdout).strip()}")
+    return int(match.group(1))
+
+
+def building_tickets() -> list[tuple[str, str, str]]:
+    """(workspace, goal, ticket) for each ticket building in an open goal on this machine."""
+    places = {str(Path.cwd().resolve())}
+    listed = slot_dir() / "goal-workspaces"
+    if listed.exists():
+        places.update(line.strip() for line in listed.read_text(encoding="utf-8").splitlines() if line.strip())
+    found = []
+    for place in sorted(places):
+        for path in sorted((Path(place) / GOALS).glob("*/goal.json")):
+            try:
+                goal = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if goal.get("phase") == "done":
+                continue
+            for ticket, value in (goal.get("tickets") or {}).items():
+                if isinstance(value, dict) and value.get("state") == "building":
+                    found.append((place, path.parent.name, ticket))
+    return found
+
+
+def cmd_capacity(args) -> None:
+    slots = machine_slots()
+    building = building_tickets()
+    free = slots - len(building)
+    goals = {(place, goal) for place, goal, _ in building}
+    print(f"{len(building)} ticket{'' if len(building) == 1 else 's'} building across {len(goals)} "
+          f"goal{'' if len(goals) == 1 else 's'} on this machine, {slots} slots: "
+          + (f"{free} more may start" if free > 0 else "start none until one is merged"))
+    for place, goal, ticket in building:
+        print(f"  {ticket} ({goal}, {place})")
+    sys.exit(0 if free > 0 else 3)
+
+
 # --- arguments ------------------------------------------------------------------------------------
 
 def main() -> None:
@@ -1159,6 +1230,7 @@ def main() -> None:
     p = sub.add_parser("heartbeat")
     p.add_argument("--now")
     p.set_defaults(func=cmd_heartbeat)
+    sub.add_parser("capacity").set_defaults(func=cmd_capacity)
 
     args = parser.parse_args()
     os.chdir(workspace(Path.cwd()))

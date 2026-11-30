@@ -136,6 +136,24 @@ _Avoid_: main, trunk, base branch
 The branch, one per repository, that collects a batch's tickets before the batch goes to the integration branch.
 _Avoid_: intermediate branch, feature branch
 
+## Checks
+
+**Rung**:
+One level of a repository's test ladder, which the profile names with its command and slots: targeted (one test file or class), affected (the affected tests), unit (the whole unit suite) and full (every check a batch must pass, browser and database tests included, partly in the host's pipelines where the profile says so).
+_Avoid_: test level, full test run
+
+**Affected tests**:
+The tests that exercise the files a ticket changed, found from the code rather than picked by hand. An implementer runs them and the typechecks at the end of its ticket, in place of the unit rung.
+_Avoid_: relevant tests, related tests
+
+**Merge check**:
+The unit rung and the typechecks run on the batch branch's head each time a ticket merges into it: the one whole-suite run a ticket gets, on the code that lands.
+_Avoid_: post-merge test, gate
+
+**Backfill**:
+A command waiting for heavy-job slots that takes free ones out of turn, because its earlier runs say it will finish before the command first in line could start.
+_Avoid_: queue jumping, priority
+
 ## Review
 
 **Final review**:

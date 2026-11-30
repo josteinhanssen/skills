@@ -30,15 +30,26 @@ or sessions disagree about how many slots there are.
 A command waits until it holds --slots slots (default 1, at most the machine's count), or more when
 the same command grew past that before: it takes enough slots for the biggest peak of its last five
 runs in runs.log, so a run the profile hasn't measured yet is sized right from its second run on.
-Jobs go in the order they asked, so a job that needs every slot isn't starved by small ones. A slot is an flock on
+
+Jobs go in the order they asked, so a job that needs every slot isn't starved by small ones. The
+first in line takes its slots only when all of them are free at once, so it never holds one idle
+while it waits for the rest. A job behind it may **backfill** (ADR 0007): take free slots out of turn
+when the last five runs under its label say it ends before the first in line could start, judged
+from when the holders that first in line waits for are due to end. A job whose label has no runs
+yet, or that waits behind a holder whose end can't be told, keeps its turn. A slot is an flock on
 a file in DELIVER_SLOT_DIR (default ~/.cache/deliver/slots), so a slot whose holder dies, even
 killed with SIGKILL, is free at once. The command runs with DELIVER_SLOT_HELD set, and a slot.py
 inside it runs its command directly, so run-quiet.sh inside slot.py, or a test runner's own web
 server, takes no second slot.
 
+No job starts while the one-minute load average is at or above the machine's core count, or
+DELIVER_LOAD_LIMIT when it is set: the slots budget memory, and this keeps the CPU from being the
+next thing a full machine runs out of.
+
 While the command runs, the script samples the memory of its process tree every two seconds. It
-appends one line per run to runs.log in the slot directory, and prints one `slot:` line to stderr
-when the command waited for its slots or grew past what they are sized for.
+appends one line per run to runs.log in the slot directory, with the load average it started at,
+and prints one `slot:` line to stderr when the command waited for its slots, ran out of turn, or
+grew past what its slots are sized for.
 
 Exit codes: the command's own (128 + the signal when a signal ended it); 75 when no slot came free
 within --wait minutes (default 30; 0 waits as long as it takes); 64 on a usage error; 127 when the
@@ -73,7 +84,7 @@ WAITER_STALE_SECONDS = 30
 LOG_MAX_BYTES = 512 * 1024
 LOG_KEEP_LINES = 1000
 LEARN_FROM_RUNS = 5
-LOG_FIELDS = "end, label, slots, waited s, ran s, peak MiB, exit, directory, command"
+LOG_FIELDS = "end, label, slots, waited s, ran s, peak MiB, exit, directory, command, load at start"
 EX_USAGE = 64
 USAGE = "usage: slot.py [--slots N] [--label TEXT] [--wait MINUTES] [--] <command> [args...] | count | status"
 EX_TEMPFAIL = 75
@@ -111,6 +122,23 @@ def slot_count() -> tuple[int, str]:
     count = max(1, int((total * SHARE - RESERVE_GIB) // SLOT_GIB))
     return count, (f"{count} slots of {SLOT_GIB} GiB: {total:.1f} GiB installed, {SHARE:.0%} of it "
                    f"less {RESERVE_GIB} GiB for the sessions, Docker and the desktop")
+
+
+def load_limit() -> float:
+    configured = os.environ.get("DELIVER_LOAD_LIMIT")
+    if configured:
+        try:
+            return float(configured)
+        except ValueError:
+            raise SystemExit(f"slot: DELIVER_LOAD_LIMIT must be a number, not {configured!r}") from None
+    return float(os.cpu_count() or 1)
+
+
+def load_average() -> float | None:
+    try:
+        return os.getloadavg()[0]
+    except (OSError, AttributeError):
+        return None
 
 
 def try_lock(path: Path) -> int | None:
@@ -223,14 +251,15 @@ class Slots:
         self.count = count
         self.held: list[int] = []
         self.fds: list[int] = []
+        self.out_of_turn: tuple[str, float] | None = None
 
     def acquire(self, need: int, record: dict, deadline: float | None) -> bool:
-        """Wait until this process holds `need` slots, first in line first; False at the deadline.
-        Only the first in line, holding the queue lock, takes slots, and it keeps the ones it has
-        while it waits for the rest."""
+        """Wait until this process holds `need` slots; False at the deadline. The first in line, holding
+        the queue lock, takes its slots only when all of them are free at once. Anyone behind it takes
+        slots only by backfill. Nobody takes a slot while the load average is at the limit."""
         wait_file = self.directory / f"wait-{os.getpid()}.json"
         write_atomically(wait_file, record)
-        told = False
+        told = told_load = False
         queue_fd = None
         try:
             while True:
@@ -238,22 +267,19 @@ class Slots:
                     os.utime(wait_file)
                 except FileNotFoundError:
                     write_atomically(wait_file, record)
-                if queue_fd is None and self.first_in_line(record):
-                    queue_fd = try_lock(self.directory / "queue")
-                if queue_fd is not None:
-                    for index in range(self.count):
-                        if len(self.held) == need:
-                            break
-                        if index in self.held:
-                            continue
-                        fd = try_lock(self.directory / f"slot-{index}")
-                        if fd is not None:
-                            self.held.append(index)
-                            self.fds.append(fd)
-                    if len(self.held) == need:
-                        holder = dict(record, since=time.time())
-                        for fd in self.fds:
-                            write_record(fd, holder)
+                load, limit = load_average(), load_limit()
+                if load is not None and load >= limit:
+                    if not told_load:
+                        told_load = True
+                        print(f"slot: {record['label']} waits for the load average ({load:.1f}) to fall below "
+                              f"{limit:g}", file=sys.stderr, flush=True)
+                else:
+                    if queue_fd is None and self.first_in_line(record):
+                        queue_fd = try_lock(self.directory / "queue")
+                    if queue_fd is not None:
+                        if self.take_together(need, record):
+                            return True
+                    elif self.backfill(need, record):
                         return True
                 if deadline is not None and time.time() >= deadline:
                     self.release()
@@ -266,6 +292,67 @@ class Slots:
             if queue_fd is not None:
                 unlock(queue_fd)
             wait_file.unlink(missing_ok=True)
+
+    def take_together(self, need: int, record: dict, free: list[int] | None = None) -> bool:
+        """Take `need` free slots at once and record this process in them, or take none."""
+        if free is None:
+            free = [index for index, holder in holders(self.directory, self.count) if holder is None]
+        if len(free) < need:
+            return False
+        for index in free[:need]:
+            fd = try_lock(self.directory / f"slot-{index}")
+            if fd is None:
+                self.release()
+                return False
+            self.held.append(index)
+            self.fds.append(fd)
+        holder = dict(record, since=time.time())
+        for fd in self.fds:
+            write_record(fd, holder)
+        return True
+
+    def backfill(self, need: int, record: dict) -> bool:
+        """Take free slots out of turn when this job's runs say it ends before the first in line could
+        start. The first in line can start once enough of the holders it waits for have ended; a holder
+        whose end can't be told counts as ending now, which leaves no room to backfill."""
+        estimate = record.get("estimate")
+        if estimate is None:
+            return False
+        lock = try_lock(self.directory / "backfill")
+        if lock is None:
+            return False
+        try:
+            now = time.time()
+            slots = holders(self.directory, self.count)
+            free = [index for index, holder in slots if holder is None]
+            queued = waiters(self.directory)
+            if len(free) < need or not queued or queued[0].get("pid") == record["pid"]:
+                return False
+            first = queued[0]
+            gathering = sum(1 for _, holder in slots if holder == {})
+            missing = min(int(first.get("slots", self.count)), self.count) - gathering - len(free)
+            if missing <= 0:
+                return False
+            ends: dict[object, tuple[float, int]] = {}
+            for _, holder in slots:
+                if holder:
+                    known = holder.get("estimate") is not None and holder.get("since")
+                    end = holder["since"] + holder["estimate"] if known else now
+                    ends[holder.get("pid")] = (end, int(holder.get("slots", 1)))
+            freed, start = 0, None
+            for end, count in sorted(ends.values()):
+                freed += count
+                if freed >= missing:
+                    start = end
+                    break
+            if start is None or now + estimate > start:
+                return False
+            if not self.take_together(need, record, free):
+                return False
+            self.out_of_turn = (first.get("label", "?"), start - now)
+            return True
+        finally:
+            unlock(lock)
 
     def first_in_line(self, record: dict) -> bool:
         queued = waiters(self.directory)
@@ -322,10 +409,21 @@ def learned(directory: Path, command: str) -> tuple[int, int]:
     peaks = []
     for line in path.read_text().splitlines():
         fields = line.split("\t")
-        if len(fields) == 9 and fields[8] == command and fields[5].isdigit():
+        if len(fields) >= 9 and fields[8] == command and fields[5].isdigit():
             peaks.append(int(fields[5]) * 1024 * 1024)
     peak = max(peaks[-LEARN_FROM_RUNS:], default=0)
     return -(-peak // (SLOT_GIB * GIB)), peak
+
+
+def typical_seconds(directory: Path, label: str) -> int | None:
+    """The longest of the last runs under this label, which backfill takes as this run's length; None
+    when the label has no runs yet."""
+    path = directory / "runs.log"
+    if not path.exists():
+        return None
+    ran = [int(fields[4]) for fields in (line.split("\t") for line in path.read_text().splitlines())
+           if len(fields) >= 9 and fields[1] == label and fields[4].isdigit()]
+    return max(ran[-LEARN_FROM_RUNS:]) if ran else None
 
 
 def append_log(directory: Path, fields: list[str]) -> None:
@@ -376,7 +474,8 @@ def run(argv: list[str]) -> int:
         print(f"slot: {label} takes {min(grown, count)} slots, not {need}: its last runs peaked at "
               f"{grown_peak / GIB:.1f} GiB", file=sys.stderr, flush=True)
     need = min(max(need, grown), count)
-    record = {"pid": os.getpid(), "label": label, "slots": need, "cwd": os.getcwd(), "since": time.time()}
+    record = {"pid": os.getpid(), "label": label, "slots": need, "cwd": os.getcwd(), "since": time.time(),
+              "estimate": typical_seconds(directory, label)}
     slots = Slots(directory, count)
     asked = time.time()
     deadline = asked + wait_minutes * 60 if wait_minutes > 0 else None
@@ -386,6 +485,11 @@ def run(argv: list[str]) -> int:
         print(f"slot: no slot came free for {label} within {duration(now - asked)}; held by {'; '.join(busy) or 'none'}. "
               "Run it again later, through slot.py; never outside it.", file=sys.stderr)
         return EX_TEMPFAIL
+    if slots.out_of_turn:
+        first, start = slots.out_of_turn
+        print(f"slot: {label} took {need} free slot{'' if need == 1 else 's'} out of turn: its runs take up to "
+              f"{duration(record['estimate'])}, and {first} can't start for {duration(start)}", file=sys.stderr, flush=True)
+    load = load_average()
     started = time.time()
     try:
         status, peak = run_measured(args, label)
@@ -394,7 +498,8 @@ def run(argv: list[str]) -> int:
     ended = time.time()
     waited = started - asked
     append_log(directory, [time.strftime("%Y-%m-%dT%H:%M:%S"), label, str(need), str(int(waited)),
-                           str(int(ended - started)), str(peak // (1024 * 1024)), str(status), os.getcwd(), command])
+                           str(int(ended - started)), str(peak // (1024 * 1024)), str(status), os.getcwd(), command,
+                           "" if load is None else f"{load:.2f}"])
     sized = need * SLOT_GIB * GIB
     if waited >= REPORT_AFTER_WAIT_SECONDS or peak > sized:
         line = (f"slot: {label} waited {duration(waited)} for {need} of {count} slots, ran {duration(ended - started)}, "

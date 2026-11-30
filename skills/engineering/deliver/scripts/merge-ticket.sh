@@ -5,20 +5,20 @@
 #                         [[--slots <n>] --check "<command>"]... [--remote origin] [--estimate <production lines>]
 #
 # Runs inside <worktree>, which must already be checked out on the batch branch. Records the
-# batch head H before merging. If H is already an ancestor of the ticket branch (merge-base of
-# the two equals H), the batch head has not moved since the ticket branched: the fast path.
-# Otherwise: the slow path.
+# batch head H before merging.
 #
 #   1. `git merge --no-ff <ticket-branch> -m "<id>: <title>"`. On conflict: `git merge --abort`,
 #      exit 10.
-#   2. `verify-head.sh HEAD`, resolved next to this script. On the slow path, every --check also
-#      runs, through run-quiet.sh, in <worktree>, holding the machine's heavy-job slots that the
-#      last --slots before it gives (default 1): the profile's Slots for that rung. So
-#      `--slots 3 --check "<unit rung>" --slots 1 --check "<typecheck>"` holds 3 slots for the
-#      unit rung and 1 for the typecheck.
+#   2. `verify-head.sh HEAD`, resolved next to this script, then every --check: the merge check.
+#      It runs on every merge, whether or not the batch head moved since the ticket branched,
+#      because the implementer ran only its affected tests (ADR 0007): this is the one whole-suite
+#      run a ticket gets. Each check runs through run-quiet.sh, in <worktree>, holding the
+#      machine's heavy-job slots that the last --slots before it gives (default 1): the profile's
+#      Slots for that rung. So `--slots 3 --check "<unit rung>" --slots 1 --check "<typecheck>"`
+#      holds 3 slots for the unit rung and 1 for the typecheck.
 #   3. Any failure in step 2: `git reset --hard H`, exit 11, and the failing check is named.
 #   4. Success: push HEAD to the batch branch on --remote (default origin) and print one line:
-#      merged <id> <new head sha> (fast path|checks ran)
+#      merged <id> <new head sha> (checks ran|no checks)
 #      then the ticket's actual size, from verify-merge.py --sizes over H..HEAD:
 #      size <id>: production <n> (moved <n>) test <n> doc <n> generated <n>
 #      A moved block counts once, and "moved" says how many of the production lines are moved code.
@@ -71,10 +71,6 @@ cd "$WORKTREE" || { echo "cannot cd to $WORKTREE" >&2; exit 98; }
 H=$(git rev-parse HEAD) || { echo "cannot resolve HEAD in $WORKTREE" >&2; exit 98; }
 BATCH_BRANCH=$(git symbolic-ref --short HEAD) || { echo "$WORKTREE is not checked out on a branch" >&2; exit 98; }
 
-MERGE_BASE=$(git merge-base "$TICKET_BRANCH" "$H") || { echo "cannot compute merge-base of $TICKET_BRANCH and $H" >&2; exit 98; }
-FAST=0
-[ "$MERGE_BASE" = "$H" ] && FAST=1
-
 MERGE_LOG=$(mktemp "${TMPDIR:-/tmp}/claude-merge-ticket.XXXXXX")
 if ! git merge --no-ff "$TICKET_BRANCH" -m "$TICKET: $TITLE" >"$MERGE_LOG" 2>&1; then
   git merge --abort >/dev/null 2>&1
@@ -90,7 +86,7 @@ if ! "$VERIFY_HEAD" HEAD; then
   FAILED="verify-head.sh"
 fi
 
-if [ -z "$FAILED" ] && [ "$FAST" = "0" ] && [ ${#CHECKS[@]} -gt 0 ]; then
+if [ -z "$FAILED" ] && [ ${#CHECKS[@]} -gt 0 ]; then
   for i in "${!CHECKS[@]}"; do
     cmd=${CHECKS[$i]}
     if ! "$RUN_QUIET" --slots "${CHECK_SLOTS[$i]}" "$cmd" bash -c "$cmd"; then
@@ -112,8 +108,8 @@ if ! git push "$REMOTE" "HEAD:$BATCH_BRANCH"; then
   exit 12
 fi
 
-MODE="fast path"
-[ "$FAST" = "0" ] && MODE="checks ran"
+MODE="no checks"
+[ ${#CHECKS[@]} -gt 0 ] && MODE="checks ran"
 echo "merged $TICKET $NEW_HEAD ($MODE)"
 
 SIZES=$(python3 "$VERIFY_MERGE" --repo . --delta "$H" HEAD --sizes 2>/dev/null) || SIZES="unknown"

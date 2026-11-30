@@ -34,7 +34,8 @@ class SlotTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.log = self.dir / "jobs.log"
-        self.env = dict(os.environ, DELIVER_SLOT_DIR=str(self.dir / "slots"), DELIVER_SLOTS="2")
+        self.env = dict(os.environ, DELIVER_SLOT_DIR=str(self.dir / "slots"), DELIVER_SLOTS="2",
+                        DELIVER_LOAD_LIMIT="1000")
         self.env.pop("DELIVER_SLOT_HELD", None)
 
     def tearDown(self):
@@ -96,6 +97,69 @@ class SlotTest(unittest.TestCase):
         self.assertGreaterEqual(spans["big"][0], spans["first"][1])
         self.assertGreaterEqual(spans["small"][0], spans["big"][0])
         self.assertIn("big waits for 2 of 2 slots", big_err)
+
+    def history(self, *runs: tuple[str, int]) -> None:
+        """Earlier runs in runs.log: (label, seconds it ran)."""
+        slots = self.dir / "slots"
+        slots.mkdir(exist_ok=True)
+        lines = ["\t".join(["2026-11-30T10:00:00", label, "1", "0", str(ran), "100", "0", "/tmp", f"earlier {label}", "1.0"])
+                 for label, ran in runs]
+        (slots / "runs.log").write_text("\n".join(lines) + "\n")
+
+    def test_a_short_job_runs_out_of_turn_when_it_ends_before_the_big_one_could_start(self):
+        self.history(("first", 3), ("short", 1))
+        first = self.start("first", 3.0)
+        time.sleep(0.4)
+        big = self.start("big", 0.3, "--slots", "2")
+        time.sleep(0.4)
+        short = self.start("short", 0.3)
+        short_err = self.finish(short)
+        self.finish(first)
+        self.finish(big)
+        spans = self.spans()
+        self.assertLess(spans["short"][0], spans["first"][1])
+        self.assertLessEqual(spans["short"][1], spans["big"][0])
+        self.assertGreaterEqual(spans["big"][0], spans["first"][1])
+        self.assertIn("short took 1 free slot out of turn", short_err)
+
+    def test_a_job_that_would_delay_the_big_one_keeps_its_turn(self):
+        self.history(("first", 2), ("long", 10))
+        first = self.start("first", 2.0)
+        time.sleep(0.4)
+        big = self.start("big", 0.3, "--slots", "2")
+        time.sleep(0.4)
+        long = self.start("long", 0.3)
+        self.finish(first)
+        self.finish(big)
+        self.finish(long)
+        spans = self.spans()
+        self.assertGreaterEqual(spans["long"][0], spans["big"][0])
+
+    def test_a_job_with_no_history_keeps_its_turn(self):
+        self.history(("first", 2))
+        first = self.start("first", 2.0)
+        time.sleep(0.4)
+        big = self.start("big", 0.3, "--slots", "2")
+        time.sleep(0.4)
+        new = self.start("new", 0.3)
+        self.finish(first)
+        self.finish(big)
+        self.finish(new)
+        self.assertGreaterEqual(self.spans()["new"][0], self.spans()["big"][0])
+
+    def test_waits_while_the_load_average_is_at_the_limit(self):
+        self.env["DELIVER_LOAD_LIMIT"] = "0"
+        result = subprocess.run([sys.executable, str(SLOT), "--wait", "0.02", "--label", "busy", "--", "true"],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, slot.EX_TEMPFAIL)
+        self.assertIn("busy waits for the load average", result.stderr)
+
+    def test_the_log_records_the_load_average_at_the_start(self):
+        result = subprocess.run([sys.executable, str(SLOT), "--label", "logged", "--", "true"], env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0)
+        fields = (self.dir / "slots" / "runs.log").read_text().splitlines()[-1].split("\t")
+        self.assertEqual(len(fields), 10)
+        self.assertGreaterEqual(float(fields[9]), 0.0)
 
     def test_a_command_that_grew_before_takes_more_slots(self):
         command = [sys.executable, "-c", JOB, str(self.log), "grown", "0.3"]
@@ -185,7 +249,17 @@ class SlotTest(unittest.TestCase):
         self.assertIn("FAIL light (exit 4", result.stderr)
 
 
-    def test_merge_ticket_gives_each_check_its_own_slots(self):
+    def test_merge_ticket_checks_a_merge_the_batch_head_didnt_move_for(self):
+        repo = self.merge_repo(moved=False)
+        result = subprocess.run(["bash", str(HERE / "merge-ticket.sh"), "--scratch", str(repo), "--ticket-branch", "ticket",
+                                 "--ticket", "T-1", "--title", "test", "--check", "true unit"],
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(checks ran)", result.stdout)
+        runs = [line.split("\t") for line in (self.dir / "slots" / "runs.log").read_text().splitlines()]
+        self.assertEqual([run[1] for run in runs], ["true unit"])
+
+    def merge_repo(self, moved: bool) -> Path:
         repo = self.dir / "repo"
         remote = self.dir / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
@@ -195,7 +269,7 @@ class SlotTest(unittest.TestCase):
             subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
                            check=True, capture_output=True)
 
-        for name, branch in (("base", None), ("ticket", "ticket"), ("moved", None)):
+        for name, branch in (("base", None), ("ticket", "ticket"), ("moved", None))[:3 if moved else 2]:
             if branch:
                 git("checkout", "-q", "-b", branch)
             (repo / f"{name}.txt").write_text(name)
@@ -206,6 +280,10 @@ class SlotTest(unittest.TestCase):
             if branch:
                 git("checkout", "-q", "batch")
         git("push", "-q", "origin", "batch")
+        return repo
+
+    def test_merge_ticket_gives_each_check_its_own_slots(self):
+        repo = self.merge_repo(moved=True)
         env = dict(self.env, DELIVER_SLOTS="3")
         result = subprocess.run(["bash", str(HERE / "merge-ticket.sh"), "--scratch", str(repo), "--ticket-branch", "ticket",
                                  "--ticket", "T-1", "--title", "test", "--slots", "2", "--check", "true unit",
