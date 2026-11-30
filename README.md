@@ -23,7 +23,7 @@ Before this skill, two MemoryPage sessions ran this way by hand. One ran six del
 
 1. **The goal.** The session writes down the statement in the user's words, the environment, the checks, and the merge authority. A readiness goal gets an Opus planner first, which drafts a gap list, a checklist (the done test), tickets and open questions.
 2. **Lanes.** A ticket is quick when it has no risk tag, is about 100 production lines or less, touches no contract, schema, migration, auth path or shared code, and needs no new decision. Every other ticket takes the deliver lane.
-3. **Batches.** Deliver-lane batches run deliver's `run.md` from a root of their own, with Opus implementers, risk checks and the final review. Quick batches use Sonnet implementers and no final review. Up to two batches build at once in separate areas. A batch that needs an earlier one stacks on its reviewed head.
+3. **Batches.** Deliver-lane batches run deliver's `run.md` from a root of their own, with Opus implementers, risk checks and the final review. Quick batches use Sonnet implementers and no final review. Up to two batches build at once in separate areas, with no more tickets building than the machine has heavy-job slots (deliver's Memory, below). A batch that needs an earlier one stacks on its reviewed head.
 4. **The review bot first.** Before a batch pull request opens, the CodeRabbit CLI reviews the branch, and a fixer handles what it found, so CodeRabbit's threads on the pull request don't cost an extra CI run. A Sonnet stand-in reviews a quick batch when CodeRabbit is rate-limited.
 5. **Merge rounds.** Ready pull requests land together, at least two hours apart and backend first, so they share one deploy. The session votes and completes under the user's merge authority. A deploy that fails twice gets its merge reverted.
 6. **Promotion.** It's prepared, then put to the user as a question: the test environment is shared, and a promotion carries everyone's `main`.
@@ -95,6 +95,16 @@ Setup copies the role agents into each workspace, so a skill update doesn't reac
 - One or two tickets at a time, each from the batch head: no rebases, grants or locks.
 - `autoContinueAtUsageLimit: true` lets a batch wait out a 5-hour limit; the weekly cap stops it.
 - `scripts/cost.py` appends one row per batch to `.deliver/costs.md`: weighted tokens per ticket, an Opus-equivalent figure that prices Haiku and Sonnet turns at their share of Opus, the weekly percentage per ticket (a reading that counts every session on the account), and follow-ups per ticket. Its `--markdown` output gives each row's peak context and the correctness reviewer's. The target is 12M weighted per ticket or less over the first three batches.
+
+### Memory
+
+Every build, test run, typecheck, dependency install and dev server runs through `scripts/slot.py`, directly or through `run-quiet.sh`, and waits for one of the machine's heavy-job slots (ADR [0006](docs/adr/0006-heavy-jobs-wait-for-a-slot.md)). Every session and workspace on the machine shares them.
+
+- The count comes from installed memory: 75% of it, less 8 GiB for the sessions, Docker and the desktop, in slots of 4 GiB. That's 3 slots on the 30 GiB devbox, 6 with its second stick, and 1 on a 16 GB Mac. `slot.py count` prints it, and `DELIVER_SLOTS` sets it instead.
+- A command takes one slot, the profile's Slots for its rung, or more when its last runs peaked higher. `slot.py status` shows who holds each slot, who waits, and the last runs with their peak memory.
+- A pursue goal builds no more tickets at once than there are slots. A plain run builds a second ticket only when there is more than one.
+
+It came from 2026-11-30, when seven agents from a goal and a deliver run tested at once on the devbox. Four Vitest runs in turn reached 12 to 13 GB, and the box stopped answering for half an hour.
 
 ### Commands
 
@@ -204,7 +214,7 @@ skills/engineering/deliver/
   reference/               run, status and setup playbooks
   templates/               the profile, the four role agents, the tracker clerk and the three goal roles
   workflows/               the workflow script every spawn point renders from
-  scripts/                 state file, workflow renderer, agent check, ticket merge, merge verification, sweep, cost, report saver, quiet runner
+  scripts/                 state file, workflow renderer, agent check, ticket merge, merge verification, sweep, cost, report saver, quiet runner, heavy-job slots and their test
 skills/engineering/pursue/
   SKILL.md                 commands, words, principles, and the Stop hook in its frontmatter
   agents/openai.yaml       interface shim for the installer

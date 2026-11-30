@@ -28,7 +28,7 @@ Your final message, under 600 words: the head you reviewed, then one line per fi
 
 `<Blocking | Should-fix | Nit> <file>:<line>: <what is wrong>. Fix: <one line>.`
 
-Then `## Follow-ups`, one line each for out-of-scope defects, or `none`. Write `No findings.` when there are none. Never claim to have run a test you didn't run.
+Then `## Follow-ups`, one line each for out-of-scope defects, or `none`. Write `No findings.` when there are none. Never claim to have run a test you didn't run. A test you do run goes through `scripts/run-quiet.sh <label> <command>` or `scripts/slot.py -- <command>`, which wait for one of the machine's heavy-job slots; never run one outside a slot.
 
 ## Profile
 
