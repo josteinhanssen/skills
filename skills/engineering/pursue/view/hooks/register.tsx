@@ -222,11 +222,12 @@ export const register: Register = on => {
       await update($, sent, map => ({ ...map, [q.id]: label }))
       void $.prompt.submit({
         text: `Answer to open question ${q.id} ("${q.title}"), from the goal view: ${label}.`,
+        asUser: true,
       })
     }
     const discuss = (q: ViewQuestion) => async () => {
       await update($, sent, map => ({ ...map, [q.id]: 'talk it through' }))
-      void $.prompt.submit({ text: `Let's go through open question ${q.id} ("${q.title}") together.` })
+      void $.prompt.submit({ text: `Let's go through open question ${q.id} ("${q.title}") together.`, asUser: true })
     }
 
     return (

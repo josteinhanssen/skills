@@ -24,11 +24,12 @@ const OPEN = {
   presentation: { isFullscreen: false, columns: 120 },
 } as const
 
-type Seen = { prompts: string[]; opened: string[] }
+/** `asUser` holds, for each prompt, whether it went in as the person's own words. */
+type Seen = { prompts: string[]; asUser: (true | undefined)[]; opened: string[] }
 
 /** Stands in for the engine: a workspace with goals, and goal.py answering with `doc`. */
 function engine(on: On, doc: unknown, hasGoals = true): Seen {
-  const seen: Seen = { prompts: [], opened: [] }
+  const seen: Seen = { prompts: [], asUser: [], opened: [] }
   on('command.register', () => ({ value: { command: 'pursue-view' } }))
   on('ui.open', (_, e) => {
     seen.opened.push(String((e as { id?: string }).id))
@@ -43,6 +44,7 @@ function engine(on: On, doc: unknown, hasGoals = true): Seen {
   }))
   on('prompt.submit', (_, e) => {
     seen.prompts.push(e.text)
+    seen.asUser.push(e.origin.kind === 'plugin' ? e.origin.asUser : undefined)
     return { text: e.text }
   })
   return seen
@@ -76,6 +78,21 @@ test('the pane shows the goal and answers a question in the user\'s name', async
   await ui.press({ key: 'answer-Q2-1' })
   expect(seen.prompts[1]).toContain('Q2')
   expect(seen.prompts[1]).toContain('Promote tonight')
+  // Both go in as the user's words, not framed as the plugin's message.
+  expect(seen.asUser).toEqual([true, true])
+  await ui.unmount()
+})
+
+test('talking a question through asks in the user\'s name', async ($, on) => {
+  const seen = engine(on, DOC)
+  await $.command.run(OPEN)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'discuss-Q1' })
+  expect(seen.prompts).toEqual([
+    'Let\'s go through open question Q1 ("Rejected guestbook entries: hide or delete?") together.',
+  ])
+  expect(seen.asUser).toEqual([true])
+  expect(await ui.find({ type: 'Text', text: /Sent: talk it through/ })).toBeDefined()
   await ui.unmount()
 })
 
