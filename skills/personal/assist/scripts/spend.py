@@ -10,6 +10,7 @@ the estimate errs high, which is the safe side for a cap.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
@@ -73,9 +74,11 @@ def cost(files: list[Path], start: datetime, end: datetime) -> float:
                     if at.tzinfo is None or not start <= at < end:
                         continue
                     price = response_cost(str(message.get("model") or ""), message["usage"])
+                    ids = (message.get("id"), entry.get("requestId"))
+                    if not math.isfinite(price) or not all(i is None or isinstance(i, str) for i in ids):
+                        continue
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-                ids = (message.get("id"), entry.get("requestId"))
                 responses[ids if any(ids) else (str(file), n)] = price
     return sum(responses.values())
 

@@ -30,6 +30,7 @@ Run `AGENDA tick`. It reads the devbox's sessions and goals into the agenda itse
 1. **`stop`**: this session is no longer the assistant. CronList, CronDelete every job whose prompt starts with `assist`, say the one line `stop` gave, and do nothing else.
 2. **`remind`**: for each entry, write its line in the session and send it as a PushNotification: the title, "at <start>" when it has a `start`, and "(late: was due <remind>)" when `late` is true. Then `AGENDA reminded <id>`. The push is skipped while the user is at the terminal, where the session's line reaches them. Reminders push in quiet hours too.
 3. **`push`**: write each line in the session, and send a PushNotification per line, at most three; past three, one push with the count.
+   **`failing`**: the devbox's sessions or goals have failed to read twice in a row. Write each line in the session; the tick gives it only once.
 4. **`heartbeat`**: when it has `replace`, CronDelete that job (a one-shot job that already fired is gone; carry on). CronCreate with its `cron`, `recurring: true` for `make: recurring` and `false` for `make: once`, and the heartbeat prompt. Then record it: `AGENDA heartbeat recurring --cron-id <id>`, or `AGENDA heartbeat once --cron-id <id> --at <at>`.
 5. **`wake`**: for each entry, CronCreate with its `cron`, `recurring: false`, and the wake prompt. The tick has already recorded them.
 6. **`sweep`**: run `reference/sweep.md` for those sources. `capped` means the assistant is past its daily cap, so the tick sweeps hourly; say nothing about it.

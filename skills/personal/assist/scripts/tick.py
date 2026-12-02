@@ -1,12 +1,13 @@
 """The assistant's heartbeat: what the session does on each beat.
 
 The session runs `agenda.py tick` when its heartbeat fires and after it sets a reminder. A tick reads the devbox's
-sessions and goals into the agenda (sessions.py), expires and deletes what is old once a day, and says what is left
+sessions and goals into the agenda (devbox.py), expires and deletes what is old once a day, and says what is left
 for the session, each part only when there is something:
 
     stop       this session isn't the assistant: delete its heartbeat and wakes, and nothing else
     remind     reminders owed now, or within two minutes since a cron job may fire early: push each, then `reminded`
     push       sessions that began waiting on the user, outside quiet hours
+    failing    the devbox's sessions or goals failed to read for the second time in a row: tell the user once
     sweep      the sources whose sweep is due, and `capped` when the assistant is over its daily cap
     brief      the morning brief is due, covering what came in since `since`
     heartbeat  the cron job to make, and the one it replaces
@@ -91,6 +92,10 @@ class _Beat:
                    if items.has_source(self.agenda["items"][i], ("session",))]
         if waiting and not day["quiet"]:
             out["push"] = waiting
+        failing = [f"{source}: {self.agenda['sources'][source]['error']}"
+                   for source, failures in from_devbox["failed"].items() if failures == 2]
+        if failing:
+            out["failing"] = failing
         if clock.working_now(self.now, self.settings, self.working):
             out.update(self._sweeps())
         if day["briefDue"]:

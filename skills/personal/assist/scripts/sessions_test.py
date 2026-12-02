@@ -95,10 +95,20 @@ class Sessions(DevboxTestCase):
         self.assertEqual((self.section("sessions", now=at("09:15")), view["failing"]), ([WAITS], ["session"]))
 
     def test_a_bad_status_time_is_no_wait(self):
-        (self.sessions / "1-work-3.json").write_text(
-            '{"pid": %d, "sessionId": "work-3", "status": "waiting", "statusUpdatedAt": NaN}' % os.getpid())
+        for n, changed in enumerate(("NaN", "1e20", "-5")):
+            (self.sessions / f"{n}-work-{n}.json").write_text(
+                '{"pid": %d, "sessionId": "work-%d", "status": "waiting", "statusUpdatedAt": %s}'
+                % (os.getpid(), n, changed))
         self.tick()
         self.assertEqual(self.section("sessions"), [])
+
+    def test_a_second_failure_in_a_row_is_told_once(self):
+        for file in self.sessions.iterdir():
+            file.unlink()
+        self.sessions.rmdir()
+        self.assertNotIn("failing", self.tick())
+        self.assertEqual([line.split(":")[0] for line in self.tick(at("09:15"))["failing"]], ["session"])
+        self.assertNotIn("failing", self.tick(at("09:30")))
 
     def test_the_assistant_itself_is_never_an_item(self):
         self.waiting(at("08:00"), session=ASSISTANT)
@@ -137,13 +147,13 @@ class Goals(DevboxTestCase):
         self.assertEqual(len(view["sections"][2]["items"]), 1)
         self.assertEqual(view["failing"], ["goal"])
 
-    def test_a_missing_workspace_closes_nothing(self):
+    def test_a_workspace_that_has_gone_takes_its_questions_with_it(self):
         self.goal("polaris-ready", Q1=question("Promote the backend to test?"))
         self.tick()
-        self.workspaces.write_text(f"{self.root / 'workspace'}\n{self.root / 'gone'}\n")
+        self.workspaces.write_text(f"{self.root / 'gone'}\n")
         self.tick(at("09:15"))
         view = self.ok("view", now=at("09:15"))
-        self.assertEqual((len(view["sections"][2]["items"]), view["failing"]), (1, ["goal"]))
+        self.assertEqual((len(view["sections"][2]["items"]), view["failing"]), (0, []))
 
     def test_no_goal_workspaces_is_no_failure(self):
         self.tick()

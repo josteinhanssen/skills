@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+LATEST = 32_503_680_000_000  # the year 3000 in milliseconds; a status time past it is nonsense
+
 
 @dataclass(frozen=True)
 class Session:
@@ -67,7 +69,8 @@ def others(own: str | None) -> list[Session]:
 
 def _session(record: dict) -> Session:
     changed = record.get("statusUpdatedAt")
-    known = isinstance(changed, (int, float)) and not isinstance(changed, bool) and math.isfinite(changed)
+    known = (isinstance(changed, (int, float)) and not isinstance(changed, bool) and math.isfinite(changed)
+             and 0 <= changed < LATEST)
     return Session(id=record["sessionId"], name=str(record.get("name") or ""), cwd=str(record.get("cwd") or ""),
                    interactive=record.get("kind", "interactive") == "interactive", alive=_alive(record),
                    waiting_for=str(record.get("waitingFor") or "input") if record.get("status") == "waiting" else None,

@@ -7,7 +7,7 @@ The tick names the sources whose sweep is due. Slack is read through search, whi
 3. When it found candidates, launch the judge the same way with `model: "sonnet"`, description "assist sweep: judge", and the judge's brief. Wait for its reply of up to four lines.
 4. `AGENDA apply DIR/result.json`. When it refuses, send the refusal to the judge (SendMessage to its agent id) to fix the file, and apply again. When it refuses a second time, or the reader wrote no `result.json`, mark the sources failed: `AGENDA apply -` with `{"swept": {"<source>": {"ok": false, "error": "<the reason, one line>"}}}` on stdin. When `apply`'s `failed` shows a source at 2, tell the user in one line that it has failed twice in a row, and why.
 5. Write each `urgent:` line of the judge's reply in the session and push it. Sweeps run only in working hours, so these aren't quiet.
-6. Items the judge added may carry reminders, such as a note the user sent themselves. Run `AGENDA tick` once more and act only on its `remind` and `wake` parts.
+6. Items the judge added may carry reminders, such as a note the user sent themselves. Run `AGENDA tick` once more and act on what it prints as the Heartbeat says, leaving out `sweep` and `brief`, which this turn is already doing.
 
 The folder keeps message excerpts, so nothing from it goes into the session, the agenda or a reply beyond an item's one-line title. `sweep-input` deletes folders older than two days.
 

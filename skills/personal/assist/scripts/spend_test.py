@@ -76,7 +76,13 @@ class Cost(SpendTestCase):
 
     def test_a_malformed_response_is_skipped(self):
         self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {"input_tokens": "5"})
+        self.transcript(ASSISTANT, at("08:01"), "claude-sonnet-5-5", {"input_tokens": float("nan")})
         self.transcript(ASSISTANT, at("08:05"), "claude-sonnet-5-5", {"input_tokens": M})
+        file = self.projects / "-home-u-Dev" / f"{ASSISTANT}.jsonl"
+        with file.open("a") as out:
+            out.write(json.dumps({"type": "assistant", "timestamp": "2026-12-02T07:10:00.000Z",
+                                  "message": {"id": ["m1"], "model": "claude-sonnet-5-5",
+                                              "usage": {"input_tokens": M}}}) + "\n")
         self.assertEqual(self.usage(20)["assistant"]["today"]["usd"], 2.0)
 
     def test_cache_reads_and_writes_cost_what_the_api_charges(self):

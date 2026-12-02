@@ -7,7 +7,7 @@ Writes the assistant's settings and checks what it can read. Run it before the f
 Find the machine's timezone first (`timedatectl show -p Timezone`, or `/etc/timezone`). Then ask the rest in one round of numbered questions, each with its default as the recommendation:
 
 - **Working hours**: 07:30 to 18:00. Sweeps run and pushes other than reminders go out only inside them, on working days.
-- **The morning brief**: 07:45.
+- **The morning brief**: 07:45. It must fall inside working hours, since it follows the day's first sweep.
 - **Holidays**: Norway's public holidays are built in and the default. For another country, the user gives an ICS file or URL of its public holidays; `"holidays": {"country": "NO", "ics": "<file or URL>"}` uses both.
 - **Sweep period**: 15 minutes. It divides the hour: 5, 6, 10, 12, 15, 20, 30 or 60.
 - **Daily cap**: 3% of the weekly usage limit per working day. Past it, sweeps run once an hour.

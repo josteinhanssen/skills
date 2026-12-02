@@ -34,8 +34,9 @@ def workspaces_file() -> Path:
 
 
 def read_goals() -> tuple[list[Goal], list[str]]:
-    """The goals in pursue's workspaces, and what couldn't be read. No workspace list means no goals; a listed
-    workspace that has gone is an error, since its goals' questions can't be told apart from answered ones."""
+    """The goals in pursue's workspaces, and what couldn't be read. No workspace list means no goals, and a listed
+    workspace that has gone holds none: pursue never takes a workspace off its list, and a deleted one doesn't come
+    back. A goal file that can't be read is an error, so its questions aren't taken for answered."""
     file = workspaces_file()
     if not file.exists():
         return [], []
@@ -45,9 +46,6 @@ def read_goals() -> tuple[list[Goal], list[str]]:
         return [], [f"{file}: {error}"]
     goals, errors = [], []
     for workspace in workspaces:
-        if not workspace.is_dir():
-            errors.append(f"{workspace} is in {file} but isn't a folder")
-            continue
         for goal_file in sorted(workspace.glob(".deliver/goals/*/goal.json")):
             try:
                 goals.append(_goal(json.loads(goal_file.read_text(encoding="utf-8"))))
