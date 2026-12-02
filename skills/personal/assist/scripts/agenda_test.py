@@ -166,6 +166,14 @@ class Sweeps(AgendaTestCase):
         slack = self.ok("view")["sources"]["slack"]
         self.assertEqual((slack["ok"], slack["readUpTo"], slack["checkedAt"]), (False, at("08:55"), at("09:15")))
 
+    def test_a_source_counts_its_failures_in_a_row(self):
+        failed = [self.apply({"swept": {"slack": {"ok": False, "error": "rate limited"}, "linear": {"ok": True}}},
+                             now=at(minute))["failed"] for minute in ("09:00", "09:15")]
+        self.assertEqual(failed, [{"slack": 1}, {"slack": 2}])
+        self.assertEqual(self.ok("view")["sources"]["slack"]["failures"], 2)
+        self.apply({"swept": {"slack": {"ok": True}}}, now=at("09:30"))
+        self.assertEqual(self.ok("view")["sources"]["slack"]["failures"], 0)
+
     def test_a_sweep_moves_an_event_it_added(self):
         meeting = {"kind": "event", "title": "Design review", "source": "calendar", "ref": "evt-1", "link": LINK,
                    "start": "2026-12-02T10:00", "end": "2026-12-02T11:00"}
@@ -390,6 +398,12 @@ class Config(AgendaTestCase):
     def test_a_country_without_rules_is_refused(self):
         self.config.write_text(json.dumps({"holidays": {"country": "SE"}}))
         self.assertIn("ics", self.refused("clock"))
+
+    def test_the_brief_comes_in_working_hours(self):
+        self.configure(brief="07:00")
+        self.assertIn("brief", self.refused("view"))
+        self.configure(brief="18:00")
+        self.assertIn("brief", self.refused("view"))
 
     def test_the_sweep_period_divides_the_hour(self):
         self.configure(sweepMinutes=25)

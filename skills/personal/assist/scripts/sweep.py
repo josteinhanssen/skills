@@ -1,9 +1,4 @@
-"""A sweep's input, and its result applied to the agenda in one step.
-
-`prepare` makes a folder for one sweep in the state directory and writes input.json there: when each source was last
-read up to, the user's Slack ids, their current work, and the open items that came from the sources being swept, so
-the agents can close what is done. The agents write their findings and the result in the same folder, which holds
-message excerpts and is deleted after two days.
+"""A sweep's result, applied to the agenda in one step (sweep_input.py makes what a sweep starts from).
 
 The result, every part optional:
 
@@ -19,76 +14,22 @@ The result, every part optional:
 A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
 the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already
 holds is merged into that item if it is open, and ignored if it is closed. `readUpTo` defaults to now; a failed
-source keeps the time it last read up to.
+source keeps the time it last read up to and counts its failures in a row, which the result's `failed` reports.
 """
 from __future__ import annotations
 
-import json
-import shutil
-from datetime import datetime, timedelta, tzinfo
-from pathlib import Path
+from datetime import datetime, tzinfo
 
 import clock
-import current_work
 import items
-import sessions
 from errors import Refusal
 from items import SourceRef
-from settings import Settings
 from times import iso, parse_moment
-from workdays import WorkingDays
 
 KEYS = ("swept", "add", "attach", "close", "calendarOff")
-KEEP_SWEEPS = timedelta(days=2)
-FOLDER_TIME = "%Y%m%dT%H%M%S"
-CREATED_FIELDS = ("remind", "url")  # set when a sweep adds an item, such as a note the user sent themselves, never after
+CREATED_FIELDS = ("remind", "url")  # set only when a sweep adds the item, as for a note the user sent themselves
 ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS, *CREATED_FIELDS}
 REF_KEYS = {"source", "ref", "link"}
-
-
-def prepare(agenda: dict, now: datetime, settings: Settings, working: WorkingDays, sources: list[str],
-            state: Path) -> dict:
-    """Makes the folder for a sweep of these sources and writes its input there."""
-    if not sources or set(sources) - set(items.AGENT_SOURCES):
-        raise Refusal(f"a sweep reads one or more of {', '.join(items.AGENT_SOURCES)}; "
-                      "the heartbeat reads the devbox's sessions and goals itself")
-    first = clock.clock(agenda, now, settings, working)["briefSince"]  # a source never read starts there
-    own = (agenda["owner"] or {}).get("session")
-    try:
-        others = sessions.others(own)
-    except OSError:
-        others = []
-    given = {
-        "now": iso(now), "timezone": str(settings.timezone),
-        "sources": {s: {"since": agenda["sources"].get(s, {}).get("readUpTo", first)} for s in sources},
-        "slack": settings.effective["slack"],
-        "work": current_work.describe(agenda, sessions.read_goals()[0], others),
-        "open": [{key: item[key] for key in ("id", "kind", "title", "createdAt", "sources")}
-                 for item in sorted(agenda["items"].values(), key=lambda i: items.numeric(i["id"]))
-                 if items.is_open(item) and items.has_source(item, sources)],
-    }
-    folder = _sweeps_folder(state, now)
-    folder.mkdir(mode=0o700)
-    (folder / "input.json").write_text(json.dumps(given, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"dir": str(folder), "sources": sources}
-
-
-def _sweeps_folder(state: Path, now: datetime) -> Path:
-    """A new folder for this sweep, the sweeps of more than two days ago deleted."""
-    root = state / "sweeps"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for old in root.iterdir():
-        try:
-            made = datetime.strptime(old.name.split("-")[0], FOLDER_TIME).replace(tzinfo=now.tzinfo)
-        except ValueError:
-            continue
-        if now - made > KEEP_SWEEPS:
-            shutil.rmtree(old, ignore_errors=True)
-    name, n = now.strftime(FOLDER_TIME), 1
-    while (root / name).exists():
-        n += 1
-        name = f"{now.strftime(FOLDER_TIME)}-{n}"
-    return root / name
 
 
 def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
@@ -97,9 +38,8 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     unknown = sorted(set(doc) - set(KEYS))
     if unknown:
         raise Refusal(f"a sweep's result has no {', '.join(unknown)}; its parts are {', '.join(KEYS)}")
-    result: dict[str, list[str]] = {name: [] for name in
-                                    ("added", "merged", "ignored", "attached", "closed", "skipped")}
-    _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
+    result: dict = {name: [] for name in ("added", "merged", "ignored", "attached", "closed", "skipped")}
+    result["failed"] = _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
     for where, entry in _entries(doc, "add", ADD_KEYS):
         _located(where, _add, agenda, now, tz, entry, result)
     for where, entry in _entries(doc, "attach", {"id"} | REF_KEYS):
@@ -111,7 +51,8 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     return result
 
 
-def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> None:
+def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> dict[str, int]:
+    """Records how each source's sweep went, and returns the failed ones with their failures in a row."""
     if not isinstance(swept, dict):
         raise Refusal('it maps each source to {"ok": true} or {"ok": false, "error": "..."}')
     for source, outcome in swept.items():
@@ -122,10 +63,13 @@ def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> None:
         state = dict(agenda["sources"].get(source, {}), ok=outcome["ok"], checkedAt=iso(now))
         if outcome["ok"]:
             state["readUpTo"] = iso(parse_moment(outcome["readUpTo"], tz)) if "readUpTo" in outcome else iso(now)
+            state["failures"] = 0
             state.pop("error", None)
         else:
             state["error"] = str(outcome.get("error") or "no reason given")
+            state["failures"] = state.get("failures", 0) + 1
         agenda["sources"][source] = state
+    return {source: agenda["sources"][source]["failures"] for source in swept if not swept[source]["ok"]}
 
 
 def _add(agenda: dict, now: datetime, tz: tzinfo, entry: dict, result: dict) -> None:

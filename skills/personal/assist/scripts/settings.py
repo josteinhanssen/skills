@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from errors import Refusal
-from items import AGENT_SOURCES
+from items import AGENT_SOURCES, agent_sources
 from workdays import COUNTRIES
 
 DEFAULTS: dict = {
@@ -35,7 +35,7 @@ CLOCK_TIME = re.compile(r"^\d{2}:\d{2}$")
 @dataclass(frozen=True)
 class Settings:
     """The settings the agenda acts on. `effective` is the whole file over the defaults, as `agenda.py config`
-    shows it; the playbook reads the user's Slack ids from there."""
+    shows it."""
     timezone: ZoneInfo
     start: time
     end: time
@@ -43,6 +43,7 @@ class Settings:
     sweep_minutes: int
     cap_percent: float
     sources: tuple[str, ...]
+    slack: dict[str, str]  # the user's member id and self-DM channel, as /assist setup finds them
     country: str | None
     ics: str | None
     effective: dict
@@ -91,24 +92,23 @@ def _parse(effective: dict) -> Settings:
     cap = effective["dailyCapPercent"]
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 100:
         raise Refusal("dailyCapPercent must be a number above 0 and at most 100")
+    brief = _clock("brief", effective["brief"])
+    if not start <= brief < end:
+        raise Refusal("brief must be inside working hours, since sweeps run only then")
     country, ics = _holidays(effective["holidays"])
-    _slack(effective["slack"])
-    return Settings(timezone, start, end, _clock("brief", effective["brief"]), sweep, cap,
-                    _sources(effective["sources"]), country, ics, effective)
+    try:
+        sources = agent_sources(effective["sources"])
+    except Refusal as refusal:
+        raise Refusal(f"sources: {refusal}") from None
+    return Settings(timezone, start, end, brief, sweep, cap, sources, _slack(effective["slack"]), country, ics,
+                    effective)
 
 
-def _sources(value: object) -> tuple[str, ...]:
-    if (not isinstance(value, list) or not all(isinstance(s, str) for s in value)
-            or len(set(value)) != len(value) or set(value) - set(AGENT_SOURCES)):
-        raise Refusal(f"sources lists the sources sweeps read, each once, from {', '.join(AGENT_SOURCES)}; "
-                      "the devbox's sessions and goals are always read")
-    return tuple(value)
-
-
-def _slack(value: object) -> None:
+def _slack(value: object) -> dict[str, str]:
     if (not isinstance(value, dict) or set(value) - SLACK_KEYS
             or not all(isinstance(v, str) and v.strip() for v in value.values())):
         raise Refusal('slack holds the user\'s ids, as /assist setup finds them: {"userId": "U…", "selfDm": "D…"}')
+    return dict(value)
 
 
 def _clock(name: str, value: object) -> time:

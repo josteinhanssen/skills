@@ -12,21 +12,25 @@ from sessions import running
 from times import iso
 
 
+def current(agenda: dict) -> str | None:
+    """The assistant session's id, or None before any session claimed the agenda."""
+    return (agenda["owner"] or {}).get("session")
+
+
 def claim(agenda: dict, now: datetime, session: str | None, force: bool) -> dict:
     if not session:
         raise Refusal("claiming needs the session's id (CLAUDE_CODE_SESSION_ID or --session)")
-    current = (agenda["owner"] or {}).get("session")
-    if current and current != session and running(current) and not force:
-        raise Refusal(f"assistant session {current} is still running; claim --force to take the agenda over")
+    current_session = current(agenda)
+    if current_session and current_session != session and running(current_session) and not force:
+        raise Refusal(f"assistant session {current_session} is still running; claim --force to take the agenda over")
     agenda["owner"] = {"session": session, "claimedAt": iso(now), "seenAt": iso(now)}
-    return {"session": session, "tookOverFrom": current if current != session else None}
+    return {"session": session, "tookOverFrom": current_session if current_session != session else None}
 
 
 def check(agenda: dict, session: str | None) -> None:
     """Refuses a change only the assistant makes, such as its heartbeat, from any other session."""
-    current = (agenda["owner"] or {}).get("session")
-    if not session or session != current:
-        raise Refusal(f"this session isn't the assistant; {current or 'no session'} is")
+    if not session or session != current(agenda):
+        raise Refusal(f"this session isn't the assistant; {current(agenda) or 'no session'} is")
 
 
 def beat(agenda: dict, now: datetime, session: str | None) -> dict:
@@ -36,6 +40,6 @@ def beat(agenda: dict, now: datetime, session: str | None) -> dict:
 
 
 def status(agenda: dict) -> dict:
-    owner = agenda["owner"] or {}
-    session = owner.get("session")
-    return {"session": session, "up": bool(session) and running(session), "seenAt": owner.get("seenAt")}
+    session = current(agenda)
+    return {"session": session, "up": bool(session) and running(session),
+            "seenAt": (agenda["owner"] or {}).get("seenAt")}

@@ -84,6 +84,22 @@ class Sessions(DevboxTestCase):
         self.tick()
         self.assertEqual(self.section("sessions"), [])
 
+    def test_an_unreadable_sessions_folder_closes_nothing(self):
+        self.waiting(at("08:40"))
+        self.tick()
+        for file in self.sessions.iterdir():
+            file.unlink()
+        self.sessions.rmdir()
+        self.tick(at("09:15"))
+        view = self.ok("view", now=at("09:15"))
+        self.assertEqual((self.section("sessions", now=at("09:15")), view["failing"]), ([WAITS], ["session"]))
+
+    def test_a_bad_status_time_is_no_wait(self):
+        (self.sessions / "1-work-3.json").write_text(
+            '{"pid": %d, "sessionId": "work-3", "status": "waiting", "statusUpdatedAt": NaN}' % os.getpid())
+        self.tick()
+        self.assertEqual(self.section("sessions"), [])
+
     def test_the_assistant_itself_is_never_an_item(self):
         self.waiting(at("08:00"), session=ASSISTANT)
         self.tick()
@@ -121,6 +137,14 @@ class Goals(DevboxTestCase):
         self.assertEqual(len(view["sections"][2]["items"]), 1)
         self.assertEqual(view["failing"], ["goal"])
 
+    def test_a_missing_workspace_closes_nothing(self):
+        self.goal("polaris-ready", Q1=question("Promote the backend to test?"))
+        self.tick()
+        self.workspaces.write_text(f"{self.root / 'workspace'}\n{self.root / 'gone'}\n")
+        self.tick(at("09:15"))
+        view = self.ok("view", now=at("09:15"))
+        self.assertEqual((len(view["sections"][2]["items"]), view["failing"]), (1, ["goal"]))
+
     def test_no_goal_workspaces_is_no_failure(self):
         self.tick()
         self.assertEqual(self.ok("view")["failing"], [])
@@ -133,7 +157,9 @@ class CurrentWork(DevboxTestCase):
         self.goal("polaris-ready")
         self.session_file("work-1", os.getpid(), name="Polaris readiness", cwd="/home/u/Dev/polaris")
         self.session_file("work-2", DEAD_PID, name="Old work", cwd="/home/u/Dev/old")
-        self.assertEqual(self.ok("work"), {
+        made = self.ok("sweep-input", "slack")
+        given = json.loads((Path(made["dir"]) / "input.json").read_text())
+        self.assertEqual(given["work"], {
             "topics": ["Atex allowlist"],
             "notes": ["Ask Mayen about kill files: before Friday"],
             "goals": [{"goal": "polaris-ready", "statement": "Get Polaris production ready"}],

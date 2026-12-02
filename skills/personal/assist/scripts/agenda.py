@@ -29,11 +29,11 @@ import clock
 import current_work
 import items
 import owner
-import sessions
 import settings
 import spend
 import store
 import sweep
+import sweep_input
 import tick
 import upkeep
 import view
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"agenda: {refusal}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
-    return 10 if getattr(args, "acts", False) and result else 0
+    return 10 if getattr(args, "exit_10_with_work", False) and result else 0
 
 
 def _changing():
@@ -64,6 +64,10 @@ def _reading():
 
 def _fields(args: argparse.Namespace) -> dict:
     return {key: getattr(args, key) for key in items.FIELDS}
+
+
+def _working(agenda: dict, config: settings.Settings):
+    return clock.working_days(agenda, config, store.state_dir())
 
 
 def _session(args: argparse.Namespace) -> str | None:
@@ -122,7 +126,7 @@ def _due(args, config, now):
 
 def _prune(args, config, now):
     with _changing() as agenda:
-        return upkeep.prune(agenda, now, config.timezone, clock.working_days(agenda, config, store.state_dir()))
+        return upkeep.prune(agenda, now, config.timezone, _working(agenda, config))
 
 
 def _claim(args, config, now):
@@ -137,7 +141,7 @@ def _beat(args, config, now):
 
 def _clock(args, config, now):
     with _reading() as agenda:
-        return clock.clock(agenda, now, config, clock.working_days(agenda, config, store.state_dir()))
+        return clock.clock(agenda, now, config, _working(agenda, config))
 
 
 def _briefed(args, config, now):
@@ -152,35 +156,23 @@ def _off(args, config, now):
 
 def _tick(args, config, now):
     with _changing() as agenda:
-        return tick.tick(agenda, now, config, clock.working_days(agenda, config, store.state_dir()), _session(args))
+        return tick.tick(agenda, now, config, _working(agenda, config), _session(args))
 
 
 def _heartbeat(args, config, now):
     with _changing() as agenda:
-        owner.check(agenda, _session(args))
         return tick.record_heartbeat(agenda, now, config, _session(args), args.kind, args.cron_id, args.at)
 
 
 def _usage(args, config, now):
     with _changing() as agenda:
-        assistant = (agenda["owner"] or {}).get("session") or _session(args)
+        assistant = owner.current(agenda) or _session(args)
         return spend.record(agenda, now, config.timezone, args.weekly, args.resets, assistant, config.cap_percent)
 
 
 def _sweep_input(args, config, now):
     with _reading() as agenda:
-        return sweep.prepare(agenda, now, config, clock.working_days(agenda, config, store.state_dir()),
-                             args.sources, store.state_dir())
-
-
-def _work(args, config, now):
-    with _reading() as agenda:
-        own = (agenda["owner"] or {}).get("session") or _session(args)
-        try:
-            others = sessions.others(own)
-        except OSError:
-            others = []
-        return current_work.describe(agenda, sessions.read_goals()[0], others)
+        return sweep_input.prepare(agenda, now, config, _working(agenda, config), args.sources, store.state_dir())
 
 
 def _topic(change):
@@ -253,7 +245,7 @@ def _parser() -> argparse.ArgumentParser:
 
     command("clock", _clock, "working day, working hours, quiet, and whether the morning brief is due")
     command("tick", _tick, "the heartbeat: what the assistant session does now; exits 10 when that is anything") \
-        .set_defaults(acts=True)
+        .set_defaults(exit_10_with_work=True)
     heartbeat = command("heartbeat", _heartbeat, "record the cron job that is the assistant's heartbeat")
     heartbeat.add_argument("kind", choices=("recurring", "once", "none"))
     heartbeat.add_argument("--cron-id", help="the id CronCreate returned")
@@ -261,7 +253,6 @@ def _parser() -> argparse.ArgumentParser:
     usage = command("usage", _usage, "record the account's weekly usage and report what the assistant spends")
     usage.add_argument("--weekly", type=float, required=True, help="the percent of the weekly limit used")
     usage.add_argument("--resets", required=True, help="when the weekly limit resets")
-    command("work", _work, "the user's current work, for the sweeps to judge messages against")
     sweep_input = command("sweep-input", _sweep_input,
                           "make a folder for a sweep of these sources and write its input there")
     sweep_input.add_argument("sources", nargs="*", help=", ".join(items.AGENT_SOURCES))

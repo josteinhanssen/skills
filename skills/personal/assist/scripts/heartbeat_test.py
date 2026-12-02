@@ -81,6 +81,22 @@ class Heartbeat(TickTestCase):
         self.configure(sweepMinutes=20)
         self.assertEqual(self.tick()[1]["heartbeat"]["cron"], "4,24,44 * * * *")
 
+    def test_a_new_sweep_period_remakes_the_heartbeat(self):
+        self.beats("recurring", "c1")
+        self.configure(sweepMinutes=30)
+        self.assertEqual(self.tick(at("09:15"))[1]["heartbeat"],
+                         {"make": "recurring", "cron": "4,34 * * * *", "replace": "c1"})
+
+    def test_a_restart_makes_the_heartbeat_and_wakes_again(self):
+        self.configure(sources=[])
+        self.add("todo", "Call Kari", "--remind", at("09:07"))
+        self.beats("recurring", "c1")
+        self.tick()
+        self.ok("heartbeat", "none", now=at("09:01"))
+        doc = self.tick(at("09:02"))[1]
+        self.assertEqual(doc["heartbeat"], {"make": "recurring", "cron": EVERY_QUARTER})
+        self.assertEqual(doc["wake"], [{"at": at("09:07"), "cron": "7 9 2 12 *"}])
+
     def test_a_session_that_is_not_the_assistant_is_told_to_stop(self):
         code, doc = self.tick(session="other-2")
         self.assertEqual(code, 10)
@@ -113,6 +129,12 @@ class Reminders(TickTestCase):
                                           "late": False}])
         self.ok("reminded", todo, now=at("09:11"))
         self.assertNotIn("remind", self.tick(at("09:12"))[1])
+
+    def test_an_event_reminder_says_when_it_starts(self):
+        event = self.add("event", "Design review", "--start", at("09:15"), "--remind", at("09:05"))
+        self.assertEqual(self.tick(at("09:05"))[1]["remind"],
+                         [{"id": event, "kind": "event", "title": "Design review", "remind": at("09:05"),
+                           "start": at("09:15"), "late": False}])
 
     def test_a_reminder_before_the_next_beat_gets_a_wake_once(self):
         self.add("todo", "Call Kari", "--remind", at("09:07"))

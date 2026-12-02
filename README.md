@@ -45,14 +45,14 @@ It is built in three stages. The agenda script and the playbook (the heartbeat, 
 | `prune` | expires heads-ups from sources after three working days and deletes what has been closed for 30 days |
 | `claim`, `beat` | one assistant session at a time; another takes the agenda over once the first one's process is gone, or with `--force` |
 | `clock`, `briefed`, `off` | working day, working hours, quiet for pushes, whether the morning brief is due and when the last working day ended; recording the brief; the user's days off |
-| `watch`, `unwatch`, `work` | topics that count as the user's current work; the whole of it (topics, notes, goals, the devbox's sessions) for the sweeps |
+| `watch`, `unwatch` | topics that count as the user's current work |
 | `tick` | the heartbeat: reads the devbox's sessions and goals, prunes once a day, and says what the session does now; exits 10 when that is anything |
-| `heartbeat recurring\|once\|none` | records the cron job that is the heartbeat |
-| `sweep-input <sources>` | makes a sweep's folder and writes its input: how far each source was read, the user's Slack ids, their current work, and the open items from those sources |
+| `heartbeat recurring\|once\|none` | records the cron job that is the heartbeat; `none` records that the session deleted its heartbeat and wakes |
+| `sweep-input <sources>` | makes a sweep's folder and writes its input: how far each source was read, the user's Slack ids, their current work (topics, notes, goals, the devbox's sessions), and the open items from those sources |
 | `usage --weekly --resets` | records the account's weekly usage, prices a percent from the last record, and reports the assistant's spend yesterday and today |
 | `config` | the settings in effect |
 
-The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time, the sweep period (a divisor of the hour), the daily cap, the sources sweeps read, the user's Slack ids, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). Yearly rules on a fixed date are read, and a calendar with any other rule is refused rather than guessed at. A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `for t in *_test.py; do python3 $t; done` in `scripts/`.
+The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time (inside working hours), the sweep period (a divisor of the hour), the daily cap, the sources sweeps read, the user's Slack ids, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). Yearly rules on a fixed date are read, and a calendar with any other rule is refused rather than guessed at. A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `for t in *_test.py; do python3 $t; done` in `scripts/`.
 
 ## pursue: design
 
@@ -280,5 +280,5 @@ skills/personal/
   assist/SKILL.md          commands, words, principles
   assist/agents/openai.yaml  interface shim for the installer
   assist/reference/        the assistant session, sweeps, the morning brief and setup
-  assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps, upkeep, ownership, current work, the heartbeat, the devbox's sessions and goals, spend, the view's document, and their tests
+  assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps and their input, upkeep, ownership, current work, the heartbeat, the devbox's sessions and goals, spend, the view's document, and their tests
 ```

@@ -28,15 +28,17 @@ class SpendTestCase(AgendaTestCase):
     ids = count()
 
     def transcript(self, session: str, moment: str, model: str, usage: dict, subagent: bool = False,
-                   project: str = "-home-u-Dev") -> None:
+                   project: str = "-home-u-Dev", n: int | None = None, ids: bool = True) -> None:
         """One API response as Claude Code writes it: a line per content block, each with the response's usage."""
         folder = self.projects / project / session / "subagents" if subagent else self.projects / project
         folder.mkdir(parents=True, exist_ok=True)
         file = folder / ("agent-a1.jsonl" if subagent else f"{session}.jsonl")
-        n = next(self.ids)
+        n = next(self.ids) if n is None else n
         stamp = datetime.fromisoformat(moment).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         line = {"type": "assistant", "timestamp": stamp, "sessionId": session, "requestId": f"req-{n}",
                 "message": {"id": f"msg-{n}", "model": model, "usage": usage}}
+        if not ids:
+            del line["requestId"], line["message"]["id"]
         with file.open("a") as out:
             out.write(json.dumps({"type": "user", "timestamp": stamp, "message": {"content": "usage?"}}) + "\n")
             out.write(json.dumps(line) + "\n" + json.dumps(line) + "\n")
@@ -61,6 +63,21 @@ class Cost(SpendTestCase):
         self.transcript("other-1", at("08:20"), "claude-opus-5-5", {"input_tokens": M})
         self.transcript(ASSISTANT, at("23:00", "2026-12-01"), "claude-sonnet-5-5", {"input_tokens": M})
         self.assertEqual(self.usage(20)["assistant"]["today"], {"usd": 2.5, "percent": None})
+
+    def test_a_response_in_two_transcripts_counts_once(self):
+        self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {"input_tokens": M}, n=900)
+        self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {"input_tokens": M}, n=900, subagent=True)
+        self.assertEqual(self.usage(20)["assistant"]["today"]["usd"], 2.0)
+
+    def test_responses_without_ids_each_count(self):
+        for minute in ("08:00", "08:05"):
+            self.transcript(ASSISTANT, at(minute), "claude-sonnet-5-5", {"input_tokens": M}, ids=False)
+        self.assertEqual(self.usage(20)["assistant"]["today"]["usd"], 8.0)
+
+    def test_a_malformed_response_is_skipped(self):
+        self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {"input_tokens": "5"})
+        self.transcript(ASSISTANT, at("08:05"), "claude-sonnet-5-5", {"input_tokens": M})
+        self.assertEqual(self.usage(20)["assistant"]["today"]["usd"], 2.0)
 
     def test_cache_reads_and_writes_cost_what_the_api_charges(self):
         self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {

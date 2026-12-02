@@ -46,4 +46,4 @@ The Slack sweep needs the user's member id, to find mentions, and the channel of
 
 ## 4. Check
 
-`AGENDA config` and `AGENDA clock` run without a refusal and show the settings the user chose. Tell the user, in a few lines, what the assistant will read, when it sweeps and briefs, and that pushes reach their phone only while Remote Control is on for the assistant session.
+`AGENDA config` and `AGENDA clock` run without a refusal and show the settings the user chose. Tell the user, in a few lines, what the assistant will read and when it sweeps and briefs. Say that it runs best in the desktop app's Code tab on the devbox, on Sonnet, and that pushes reach their phone only while Remote Control is on for the assistant session; `/assist` asks about both.

@@ -78,6 +78,15 @@ FIELDS: dict[str, Field] = {
 SOURCE_FIELDS = ("due", "start", "end")  # the times a source owns and a sweep keeps current
 
 
+def agent_sources(names: object) -> tuple[str, ...]:
+    """Checked names of sources the sweep agents read, each once."""
+    if (not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+            or len(set(names)) != len(names) or set(names) - set(AGENT_SOURCES)):
+        raise Refusal(f"sweeps read {', '.join(AGENT_SOURCES)}, each named once; "
+                      "the heartbeat reads the devbox's sessions and goals itself")
+    return tuple(names)
+
+
 @dataclass(frozen=True)
 class SourceRef:
     """Where an item was seen: a source, the source's own id for it, and a link to it there."""

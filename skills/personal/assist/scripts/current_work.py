@@ -3,9 +3,11 @@ their notes, the goals of their goal sessions, and their other sessions on the d
 Linear issues assigned to the user and in progress, which only Linear knows."""
 from __future__ import annotations
 
+import goals
 import items
+import owner
+import sessions
 from errors import Refusal
-from sessions import Goal, Session
 
 
 def watch(agenda: dict, topic: str) -> dict:
@@ -23,14 +25,19 @@ def unwatch(agenda: dict, topic: str) -> dict:
     return {"watch": agenda["watch"]}
 
 
-def describe(agenda: dict, goals: list[Goal], sessions: list[Session]) -> dict:
+def describe(agenda: dict) -> dict:
+    """The current work, from the agenda and the devbox's files. What can't be read is left out."""
     notes = sorted((n for n in agenda["items"].values() if n["kind"] == "note" and items.is_open(n)),
                    key=lambda n: items.numeric(n["id"]))
+    try:
+        live = sessions.others(owner.current(agenda))
+    except OSError:
+        live = []
     return {
         "topics": agenda["watch"],
         "notes": [f"{n['title']}: {n['text']}" if n.get("text") else n["title"] for n in notes],
-        "goals": [{"goal": g.slug, "statement": g.statement} for g in goals if not g.done],
-        "sessions": sorted(({"name": s.label, "repository": s.cwd} for s in sessions),
+        "goals": [{"goal": g.slug, "statement": g.statement} for g in goals.read_goals()[0] if not g.done],
+        "sessions": sorted(({"name": s.label, "repository": s.cwd} for s in live),
                            key=lambda s: (s["name"], s["repository"])),
     }
 

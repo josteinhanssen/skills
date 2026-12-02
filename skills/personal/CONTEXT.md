@@ -57,7 +57,7 @@ What the assistant counts as the user's work right now: Linear issues assigned t
 _Avoid_: focus, context
 
 **Sweep**:
-One pass over the sources for what is new since the last pass, made by a fresh, small agent whose result the assistant applies to the agenda.
+One pass over the sources for what is new since the last pass. Fresh agents read Slack, Linear and Outlook and judge what they find; the heartbeat reads the devbox's sessions and goals itself. The assistant applies the result to the agenda in one step.
 _Avoid_: poll, scan, sync
 
 **Morning brief**:

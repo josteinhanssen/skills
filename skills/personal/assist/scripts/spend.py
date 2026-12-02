@@ -50,38 +50,45 @@ def response_cost(model: str, usage: dict) -> float:
 
 
 def cost(files: list[Path], start: datetime, end: datetime) -> float:
-    """What the responses in these transcripts between `start` and `end` cost, each response counted once."""
-    responses: dict[tuple, float] = {}
+    """What the responses in these transcripts between `start` and `end` cost.
+
+    Claude Code writes a line per content block, each with the whole response's usage, and a resumed or forked session
+    copies earlier responses into its own transcript, so a response counts once by its message and request ids. A
+    malformed line is skipped.
+    """
+    responses: dict[object, float] = {}
     for file in files:
         try:
             lines = file.open(encoding="utf-8", errors="replace")
         except OSError:
             continue
         with lines:
-            for line in lines:
+            for n, line in enumerate(lines):
                 if '"usage"' not in line:
                     continue
                 try:
                     entry = json.loads(line)
                     message = entry["message"]
                     at = datetime.fromisoformat(entry["timestamp"])
-                    usage, model = message["usage"], str(message.get("model") or "")
-                except (ValueError, KeyError, TypeError):
+                    if at.tzinfo is None or not start <= at < end:
+                        continue
+                    price = response_cost(str(message.get("model") or ""), message["usage"])
+                except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-                if isinstance(usage, dict) and at.tzinfo and start <= at < end:
-                    responses[(message.get("id"), entry.get("requestId"), file.name)] = response_cost(model, usage)
+                ids = (message.get("id"), entry.get("requestId"))
+                responses[ids if any(ids) else (str(file), n)] = price
     return sum(responses.values())
 
 
-def session_files(session: str, projects: Path | None = None) -> list[Path]:
+def session_files(session: str) -> list[Path]:
     """A session's transcript and its agents' transcripts."""
-    projects = projects or projects_dir()
+    projects = projects_dir()
     return sorted([*projects.glob(f"*/{session}.jsonl"), *projects.glob(f"*/{session}/subagents/*.jsonl")])
 
 
-def machine_files(since: datetime, projects: Path | None = None) -> list[Path]:
+def machine_files(since: datetime) -> list[Path]:
     """Every transcript on the machine written to since `since`."""
-    projects = projects or projects_dir()
+    projects = projects_dir()
     found = []
     for file in [*projects.glob("*/*.jsonl"), *projects.glob("*/*/subagents/*.jsonl")]:
         try:
@@ -120,8 +127,13 @@ def share(agenda: dict, session: str | None, start: datetime, end: datetime) -> 
     return {"usd": round(usd, 4), "percent": round(usd / price, 2) if price else None}
 
 
-def today(agenda: dict, now: datetime, tz: tzinfo, session: str | None) -> dict:
-    return share(agenda, session, _midnight(now.date(), tz), now)
+def over_cap(agenda: dict, now: datetime, tz: tzinfo, session: str | None, cap: float) -> float | None:
+    """The percent of the weekly limit the assistant spent today when it is at or over the cap, else None. Until a
+    percent is priced the cap can't be told, and the transcripts aren't read."""
+    if not agenda["usage"].get("usdPerPercent"):
+        return None
+    percent = share(agenda, session, _midnight(now.date(), tz), now)["percent"]
+    return percent if percent is not None and percent >= cap else None
 
 
 def _same_week(a: datetime, b: datetime) -> bool:

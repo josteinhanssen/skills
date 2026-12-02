@@ -23,7 +23,7 @@ def due(agenda: dict, now: datetime, tz: tzinfo, lead: timedelta = timedelta()) 
         if owed <= now + lead:
             found.append((parse_moment(item["remind"], tz), items.numeric(item["id"]), {
                 "id": item["id"], "kind": item["kind"], "title": item["title"], "remind": item["remind"],
-                "late": now - owed > LATE}))
+                **({"start": item["start"]} if "start" in item else {}), "late": now - owed > LATE}))
     return [entry for *_, entry in sorted(found, key=lambda f: f[:2])]
 
 
