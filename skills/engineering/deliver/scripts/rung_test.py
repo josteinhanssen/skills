@@ -27,6 +27,7 @@ PROFILE = """# Profile
 | unit | backend | `echo unit \\| tr a-z A-Z`, then more text | 60 s | 2 |
 | full | backend | `echo full {tmp}` and `other` | 2 min | 3 |
 | affected | frontend | `echo related {selection}` | seconds | 1 |
+| targeted | frontend | `echo vitest {file}`; in a browser `echo browser {port} {spec}` | seconds | 1 |
 
 - Affected selection, backend: `--sources '*.cs' --shared Tests/Support/ '*.csproj' --tests Tests --names '(?:class|record)\\s+([A-Z]\\w*)' --item 'Name~{stem}' --join '|'`
 - Affected selection, frontend: `--sources '*.ts' --shared vitest.config.mts`
@@ -90,6 +91,31 @@ class RungTest(unittest.TestCase):
         status, _, err = self.rung("backend", "full")
         self.assertEqual(status, 65)
         self.assertIn("needs --set for tmp", err)
+
+    def test_a_file_takes_files_and_folders_that_exist(self):
+        status, out, err = self.rung("frontend", "targeted", "--set", "file=src/Bar.cs Tests --reporter=dot")
+        self.assertEqual((status, out), (0, "1\ttargeted frontend\techo vitest src/Bar.cs Tests --reporter=dot"))
+        self.assertEqual(err, "")
+
+    def test_a_file_that_names_nothing_is_refused(self):
+        status, out, err = self.rung("frontend", "targeted", "--set", "file=src/Bar.cs x")
+        self.assertEqual((status, out), (65, ""))
+        self.assertIn("names no file or folder here (x)", err)
+        self.assertIn("can match the whole suite", err)
+
+    def test_a_set_the_command_has_no_placeholder_for_is_named(self):
+        status, out, err = self.rung("frontend", "targeted", "--set", "file=x", "--set", "port=3223",
+                                     "--set", "spec=symbol")
+        self.assertEqual(status, 65)
+        self.assertIn("targeted frontend runs `echo vitest {file}`, the first code span in its Command cell, "
+                      "so it ignores --set port, spec", err)
+        self.assertIn("run-quiet.sh --slots <n> <label> <command>", err)
+
+    def test_the_affected_rung_takes_base_for_itself(self):
+        self.write("Tests/Support/Fixture.cs", "class Fixture {}")
+        self.assertNotIn("ignores", self.rung("backend", "affected", "--set", f"base={self.base}")[2])
+        self.write("src/Bar.cs", "public class Bar { int changed; }")
+        self.assertNotIn("ignores", self.rung("backend", "affected", "--set", f"base={self.base}")[2])
 
     def test_an_unknown_rung_names_the_ones_there_are(self):
         status, _, err = self.rung("backend", "nightly")

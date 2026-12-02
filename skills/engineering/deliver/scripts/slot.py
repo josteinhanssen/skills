@@ -39,7 +39,9 @@ start, judged from when the holders that first in line waits for are due to end 
 shortest of their own last five runs). A job keeps its turn when its label has no runs yet, when it
 waits behind a holder whose end can't be told, or when it gave no --label: the default label, the
 first two words of the command, covers too many commands, so such a job's history is its exact
-command's. A label's runs also size its slots, as a command's do. A slot is an flock on
+command's. A label's runs also size its slots, from the second-biggest peak of its last five, so it
+takes two runs to grow a label: on 2026-12-01 one targeted run whose filter matched the whole suite
+peaked at 22 GiB, and the next five targeted runs, seconds each, took every slot. A slot is an flock on
 a file in DELIVER_SLOT_DIR (default ~/.cache/deliver/slots), so a slot whose holder dies, even
 killed with SIGKILL, is free at once. The command runs with DELIVER_SLOT_HELD set, and a slot.py
 inside it runs its command directly, so run-quiet.sh inside slot.py, or a test runner's own web
@@ -406,8 +408,9 @@ def tree_rss_bytes(root: int) -> int:
 
 
 def learned(directory: Path, command: str, label: str | None = None) -> tuple[int, int]:
-    """The slots the biggest peak needs among this command's last runs and, given a label, that label's
-    (a rung's command changes with its placeholders), and that peak in bytes."""
+    """The slots the biggest peak among this command's last runs needs or, given a label, the
+    second-biggest among that label's (a rung's command changes with its placeholders, and one stray run
+    under a label must not size its next five), whichever is more; and that peak in bytes."""
     path = directory / "runs.log"
     if not path.exists():
         return 0, 0
@@ -419,7 +422,8 @@ def learned(directory: Path, command: str, label: str | None = None) -> tuple[in
                 by_command.append(int(fields[5]) * 1024 * 1024)
             if label is not None and fields[1] == label:
                 by_label.append(int(fields[5]) * 1024 * 1024)
-    peak = max(by_command[-LEARN_FROM_RUNS:] + by_label[-LEARN_FROM_RUNS:], default=0)
+    second_biggest = sorted(by_label[-LEARN_FROM_RUNS:])[-2:-1]
+    peak = max(by_command[-LEARN_FROM_RUNS:] + second_biggest, default=0)
     return -(-peak // (SLOT_GIB * GIB)), peak
 
 
@@ -519,6 +523,8 @@ def run(argv: list[str]) -> int:
         if peak > sized:
             line += (f", past the {need * SLOT_GIB} GiB its slots are sized for; its next run takes more slots, "
                      "unless it gets fewer workers")
+            if explicit:
+                line += ", and so do other commands under its label once another of its runs peaks this high"
         print(line, file=sys.stderr, flush=True)
     return status
 
