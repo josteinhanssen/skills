@@ -63,3 +63,21 @@ _Avoid_: poll, scan, sync
 **Morning brief**:
 The assistant's account, at the start of each working day, of what the day holds and what came in since the last working day ended.
 _Avoid_: digest, daily summary, standup
+
+## Keeping time
+
+**Heartbeat**:
+The assistant session's own prompt that wakes it to remind, sweep and brief: every sweep period while the user works, and otherwise once, at the next working morning.
+_Avoid_: poll, timer, loop
+
+**Quiet hours**:
+Any time outside working hours, and all of a day that isn't a working day. Only reminders push then.
+_Avoid_: do not disturb, off hours
+
+**Push**:
+A notification the assistant sends to the user's desktop and phone, for a reminder or for what can't wait until they look.
+_Avoid_: alert, ping, notification (a heads-up is no push)
+
+**Daily cap**:
+The share of the account's weekly usage limit the assistant may spend in a working day. Past it, it sweeps once an hour.
+_Avoid_: budget, quota

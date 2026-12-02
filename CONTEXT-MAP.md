@@ -9,4 +9,4 @@ Decisions for every context are in `docs/adr/`.
 
 ## Relationships
 
-- **Deliver → Assistant**: the assistant reads goal sessions' state. A goal that is completely blocked, an open question, or a promotion ready becomes a to-do whose source is that goal session. The assistant never answers a goal session for the user. Deliver and pursue don't know the assistant exists.
+- **Deliver → Assistant**: the assistant reads goal sessions' state. Each open question of a goal that isn't done becomes a to-do whose source is that goal, until the user answers it in the goal session; a promotion ready and a goal completely blocked are open questions too. The assistant never answers a goal session for the user. Deliver and pursue don't know the assistant exists.

@@ -1,0 +1,132 @@
+"""What the assistant spends, as a share of the account's weekly usage limit.
+
+Plan usage is reported for the whole account only, in whole percent. The assistant's part is estimated from the
+transcripts Claude Code keeps on this machine in ASSIST_PROJECTS_DIR (default ~/.claude/projects): each response's
+tokens, priced at the API's rates for its model, give a cost. At each morning brief the session records the account's
+weekly usage. The machine's cost between two records, over the points usage rose between them, is what one percent
+costs; the assistant's cost today over that is its share. Usage on other machines makes a percent look cheaper, so
+the estimate errs high, which is the safe side for a cap.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, tzinfo
+from pathlib import Path
+
+from errors import Refusal
+from times import iso, parse_moment
+
+MIN_RISE = 2  # points of weekly usage between two records before they price a percent
+SAME_WEEK = timedelta(hours=1)  # two reset times this close are the same usage week
+
+
+@dataclass(frozen=True)
+class Price:
+    """US dollars per million tokens."""
+    input: float
+    output: float
+    cache_read: float
+
+
+PRICES = {"fable": Price(8.0, 40.0, 0.20), "opus": Price(4.0, 20.0, 0.20), "sonnet": Price(2.0, 10.0, 0.10),
+          "haiku": Price(0.10, 0.50, 0.01)}
+CACHE_WRITE = {"ephemeral_5m_input_tokens": 1.25, "ephemeral_1h_input_tokens": 2.0}  # times the input price
+
+
+def projects_dir() -> Path:
+    return Path(os.environ.get("ASSIST_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
+
+
+def response_cost(model: str, usage: dict) -> float:
+    price = next((p for family, p in PRICES.items() if family in model), PRICES["opus"])
+    tokens = {key: usage.get(key) or 0 for key in
+              ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
+    split = usage.get("cache_creation") or {"ephemeral_5m_input_tokens": tokens["cache_creation_input_tokens"]}
+    writes = sum((split.get(key) or 0) * factor for key, factor in CACHE_WRITE.items())
+    return (tokens["input_tokens"] * price.input + tokens["output_tokens"] * price.output
+            + tokens["cache_read_input_tokens"] * price.cache_read + writes * price.input) / 1_000_000
+
+
+def cost(files: list[Path], start: datetime, end: datetime) -> float:
+    """What the responses in these transcripts between `start` and `end` cost, each response counted once."""
+    responses: dict[tuple, float] = {}
+    for file in files:
+        try:
+            lines = file.open(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with lines:
+            for line in lines:
+                if '"usage"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    message = entry["message"]
+                    at = datetime.fromisoformat(entry["timestamp"])
+                    usage, model = message["usage"], str(message.get("model") or "")
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if isinstance(usage, dict) and at.tzinfo and start <= at < end:
+                    responses[(message.get("id"), entry.get("requestId"), file.name)] = response_cost(model, usage)
+    return sum(responses.values())
+
+
+def session_files(session: str, projects: Path | None = None) -> list[Path]:
+    """A session's transcript and its agents' transcripts."""
+    projects = projects or projects_dir()
+    return sorted([*projects.glob(f"*/{session}.jsonl"), *projects.glob(f"*/{session}/subagents/*.jsonl")])
+
+
+def machine_files(since: datetime, projects: Path | None = None) -> list[Path]:
+    """Every transcript on the machine written to since `since`."""
+    projects = projects or projects_dir()
+    found = []
+    for file in [*projects.glob("*/*.jsonl"), *projects.glob("*/*/subagents/*.jsonl")]:
+        try:
+            if file.stat().st_mtime >= since.timestamp():
+                found.append(file)
+        except OSError:
+            continue
+    return found
+
+
+def record(agenda: dict, now: datetime, tz: tzinfo, percent: object, resets: object, session: str | None,
+           cap: float) -> dict:
+    """Records the account's weekly usage, prices a percent from the last record when it can, and reports the
+    assistant's spend yesterday and today."""
+    if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+        raise Refusal("weekly usage is a percent from 0 to 100")
+    resets_at = parse_moment(resets, tz)
+    usage = agenda["usage"]
+    last = usage.get("last")
+    if last and _same_week(parse_moment(last["resetsAt"], tz), resets_at) and percent - last["percent"] >= MIN_RISE:
+        since = parse_moment(last["at"], tz)
+        spent = cost(machine_files(since), since, now)
+        if spent > 0:
+            usage.update(usdPerPercent=round(spent / (percent - last["percent"]), 4), pricedAt=iso(now))
+    usage["last"] = {"at": iso(now), "percent": percent, "resetsAt": iso(resets_at)}
+    today = _midnight(now.date(), tz)
+    return {"weeklyPercent": percent, "usdPerPercent": usage.get("usdPerPercent"), "capPercent": cap,
+            "assistant": {"yesterday": share(agenda, session, today - timedelta(days=1), today),
+                          "today": share(agenda, session, today, now)}}
+
+
+def share(agenda: dict, session: str | None, start: datetime, end: datetime) -> dict:
+    """The assistant's cost between two moments, and the percent of the weekly limit it comes to once priced."""
+    usd = cost(session_files(session), start, end) if session else 0.0
+    price = agenda["usage"].get("usdPerPercent")
+    return {"usd": round(usd, 4), "percent": round(usd / price, 2) if price else None}
+
+
+def today(agenda: dict, now: datetime, tz: tzinfo, session: str | None) -> dict:
+    return share(agenda, session, _midnight(now.date(), tz), now)
+
+
+def _same_week(a: datetime, b: datetime) -> bool:
+    return abs(a - b) < SAME_WEEK
+
+
+def _midnight(day: date, tz: tzinfo) -> datetime:
+    return datetime.combine(day, time(), tzinfo=tz)

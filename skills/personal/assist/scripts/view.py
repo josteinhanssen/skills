@@ -15,7 +15,6 @@ SECTIONS = ("overdue", "today", "sessions", "asks", "waiting", "headsUps", "upco
 KIND_SECTIONS = {"waiting": "waiting", "heads-up": "headsUps"}  # the kinds that always go to one section
 LISTS = {"note": "notes", "link": "links"}
 NEWEST_FIRST = {"headsUps"}
-SESSION_SOURCES = {"session", "goal"}
 LOG_LENGTH = 20
 
 
@@ -60,7 +59,7 @@ def _place(item: dict, now: datetime, tz: tzinfo) -> tuple[str, datetime] | None
             return None
         return ("today" if start.date() <= now.date() else "upcoming"), start
     if "due" not in item:
-        section = "sessions" if items.has_source(item, SESSION_SOURCES) else "asks"
+        section = "sessions" if items.has_source(item, items.DEVBOX_SOURCES) else "asks"
         return section, parse_moment(item["createdAt"], tz)
     due = parse_when(item["due"], tz)
     overdue = due < now if is_moment(due) else day_of(due) < now.date()

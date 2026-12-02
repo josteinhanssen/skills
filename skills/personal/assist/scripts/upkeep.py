@@ -12,23 +12,27 @@ KEEP = timedelta(days=30)
 LATE = timedelta(minutes=10)
 
 
-def due(agenda: dict, now: datetime, tz: tzinfo) -> list[dict]:
-    """Open, unsnoozed items whose reminder time has come and that haven't reminded yet, oldest first.
+def due(agenda: dict, now: datetime, tz: tzinfo, lead: timedelta = timedelta()) -> list[dict]:
+    """Open items whose reminder is owed by `now` plus `lead` and hasn't gone out yet, oldest first.
 
-    A reminder is late when it is more than ten minutes past its time, or past the end of the snooze that held it.
+    A reminder is owed at its time, or at the end of the snooze that held it. It is late when it is owed more than
+    ten minutes before now.
     """
     found = []
-    for item in agenda["items"].values():
-        if not items.is_open(item) or "remind" not in item or "remindedAt" in item:
-            continue
-        remind = parse_moment(item["remind"], tz)
-        if remind > now or items.is_snoozed(item, now, tz):
-            continue
-        owed = max(remind, parse_moment(item["snoozedUntil"], tz)) if "snoozedUntil" in item else remind
-        found.append((remind, items.numeric(item["id"]), {
-            "id": item["id"], "kind": item["kind"], "title": item["title"], "remind": item["remind"],
-            "late": now - owed > LATE}))
+    for item, owed in owed_reminders(agenda, tz):
+        if owed <= now + lead:
+            found.append((parse_moment(item["remind"], tz), items.numeric(item["id"]), {
+                "id": item["id"], "kind": item["kind"], "title": item["title"], "remind": item["remind"],
+                "late": now - owed > LATE}))
     return [entry for *_, entry in sorted(found, key=lambda f: f[:2])]
+
+
+def owed_reminders(agenda: dict, tz: tzinfo):
+    """Each open item with a reminder still to give, and when it is owed."""
+    for item in agenda["items"].values():
+        if items.is_open(item) and "remind" in item and "remindedAt" not in item:
+            remind = parse_moment(item["remind"], tz)
+            yield item, max(remind, parse_moment(item["snoozedUntil"], tz)) if "snoozedUntil" in item else remind
 
 
 def prune(agenda: dict, now: datetime, tz: tzinfo, working: WorkingDays) -> dict:

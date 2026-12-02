@@ -12,13 +12,24 @@ Skills live under `skills/<category>/<name>/SKILL.md`, the layout the installer 
 |---|---|
 | `engineering/deliver` | Take the ADR and tickets from a grilling session to the integration branch and its dev deploy with sub-agents: Opus builds and checks its own risks, one strong review per batch |
 | `engineering/pursue` | Drive a goal the user sets ("get all of this deployed to test", "get this integration production ready") to its environment without the user: write the missing tickets, build them through deliver batches and quick batches, merge in rounds, and gather open questions for check-ins |
-| `personal/assist` | In progress. A long-running session on the devbox that keeps the user's agenda (to-dos, events, waiting-ons, heads-ups, notes, links) from what they tell it and from Slack, Linear, Outlook and their other Claude sessions, and says what to do now |
+| `personal/assist` | A long-running session on the devbox that keeps the user's agenda (to-dos, events, waiting-ons, heads-ups, notes, links) from what they tell it and from Slack, Linear, Outlook and their other Claude sessions, reminds them, briefs them each working morning, and says what to do now. Its views come next |
 
 ## assist: design
 
 The user starts `/assist` in a session on the devbox, and it becomes the assistant session, which runs for weeks. It keeps the user's agenda: to-dos, events, waiting-ons, heads-ups, notes and links, with reminders set on to-dos and events. It fills the agenda from what the user tells it and from its sources (every Slack channel, Linear, Outlook mail and calendar, and the other Claude sessions on the devbox). It shows what to do now in a pane beside the session and a band in every devbox session, gives a morning brief each working day, and pushes only reminders and what can't wait. ADR [0008](docs/adr/0008-assistant-session.md) records the decisions; the words are in the assistant's [glossary](skills/personal/CONTEXT.md).
 
-It is built in three stages. The first, the agenda script, is in. The playbook (sources, sweeps, the brief and reminders) and the mod (the pane, the band and `/jot`) follow.
+It is built in three stages. The agenda script and the playbook (the heartbeat, sweeps, reminders and the brief) are in. The mod (the pane, the band and `/jot`) follows, after a prototype of the pane.
+
+### The session
+
+`/assist setup` writes the settings, checks which connectors the session has, and finds the user's Slack ids. `/assist` claims the agenda, turns Remote Control on so pushes reach the phone, and makes the heartbeat. From then on the session acts on its heartbeat and on what the user tells it ([reference/assistant.md](skills/personal/assist/reference/assistant.md)).
+
+- **The heartbeat** is a session cron job that runs `agenda.py tick`. It recurs every sweep period while the user works. Outside working hours it is one job at the next working morning, and each reminder in between gets a one-shot job of its own (a wake), so a weekend costs a few turns rather than hundreds. The tick reads the devbox's sessions and goals itself and says what is left: reminders to push, sessions newly waiting on the user, sources to sweep, the morning brief, and cron jobs to make. With nothing to do it exits 0 and the turn ends without a message.
+- **A sweep** runs in two fresh agents that share a folder in the state directory: a Haiku reader collects what is new in each source since the last sweep, and a Sonnet judge decides what becomes an item ([reference/sweep.md](skills/personal/assist/reference/sweep.md)). The session applies their result with `agenda.py apply` and sees only counts, so its context stays small. The folder keeps message excerpts and is deleted after two days.
+- **Notes to self.** What the user writes to themselves in Slack becomes an item, with a reminder or a URL when the words give one.
+- **The morning brief** comes after the first sweep of each working day: today, what needs the user, waiting-ons due, new heads-ups, and the assistant's spend ([reference/brief.md](skills/personal/assist/reference/brief.md)).
+- **Spend.** The plan reports usage for the whole account, in whole percent. At each brief the session records the weekly percent; the tokens in every transcript on the machine between two records, priced at API rates, say what one percent costs, and the assistant's own transcripts say what it spent. Past the daily cap, sources are swept hourly. Usage on other machines makes the estimate err high.
+- **Outlook** comes through the Microsoft 365 connector, which a Global Administrator of the tenant must approve once, even for reading. Until then `mail` and `calendar` stay out of the `sources` setting and the assistant runs on Slack, Linear and the devbox.
 
 ### The agenda
 
@@ -34,10 +45,14 @@ It is built in three stages. The first, the agenda script, is in. The playbook (
 | `prune` | expires heads-ups from sources after three working days and deletes what has been closed for 30 days |
 | `claim`, `beat` | one assistant session at a time; another takes the agenda over once the first one's process is gone, or with `--force` |
 | `clock`, `briefed`, `off` | working day, working hours, quiet for pushes, whether the morning brief is due and when the last working day ended; recording the brief; the user's days off |
-| `watch`, `unwatch` | topics that count as the user's current work |
+| `watch`, `unwatch`, `work` | topics that count as the user's current work; the whole of it (topics, notes, goals, the devbox's sessions) for the sweeps |
+| `tick` | the heartbeat: reads the devbox's sessions and goals, prunes once a day, and says what the session does now; exits 10 when that is anything |
+| `heartbeat recurring\|once\|none` | records the cron job that is the heartbeat |
+| `sweep-input <sources>` | makes a sweep's folder and writes its input: how far each source was read, the user's Slack ids, their current work, and the open items from those sources |
+| `usage --weekly --resets` | records the account's weekly usage, prices a percent from the last record, and reports the assistant's spend yesterday and today |
 | `config` | the settings in effect |
 
-The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time, the sweep interval, the daily cap, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). Yearly rules on a fixed date are read, and a calendar with any other rule is refused rather than guessed at. A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `python3 agenda_test.py` and `python3 workdays_test.py` in `scripts/`.
+The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time, the sweep period (a divisor of the hour), the daily cap, the sources sweeps read, the user's Slack ids, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). Yearly rules on a fixed date are read, and a calendar with any other rule is refused rather than guessed at. A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `for t in *_test.py; do python3 $t; done` in `scripts/`.
 
 ## pursue: design
 
@@ -262,5 +277,8 @@ skills/engineering/pursue/
   view/                    the goal view, an optional Claude Code mod: manifest, hooks module and its test, state contract
 skills/personal/
   CONTEXT.md               the words the assistant uses
-  assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps, upkeep, ownership, watched topics, the view's document, and their tests
+  assist/SKILL.md          commands, words, principles
+  assist/agents/openai.yaml  interface shim for the installer
+  assist/reference/        the assistant session, sweeps, the morning brief and setup
+  assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps, upkeep, ownership, current work, the heartbeat, the devbox's sessions and goals, spend, the view's document, and their tests
 ```

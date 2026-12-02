@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The assistant's agenda: how the assistant session, its sweeps and its views read and change it.
 
-Every command prints JSON. A refused request prints the reason on stderr, exits 2 and changes nothing.
+Every command prints JSON. A refused request prints the reason on stderr, exits 2 and changes nothing. `tick`
+exits 10 when it leaves the session something to do.
 
     agenda.py add todo "Renew the certificate" --due 2026-12-04 --remind 2026-12-04T09:00
     agenda.py add todo "Reply to Kari" --source slack --ref C1/1700000000.0001 --link https://...
@@ -9,10 +10,12 @@ Every command prints JSON. A refused request prints the reason on stderr, exits 
     agenda.py apply result.json        a sweep's result, whole or not at all (see sweep.py)
     agenda.py due                      reminders whose time has come
     agenda.py clock                    working day, working hours, quiet, and whether the brief is due
+    agenda.py tick                     the heartbeat: what the session does now (see tick.py)
 
 Paths: ASSIST_STATE_DIR (default ~/.local/state/assist) holds the agenda, ASSIST_CONFIG (default
 ~/.config/assist/config.json) the settings, ASSIST_SESSIONS_DIR (default ~/.claude/sessions) the CLI's session
-files. ASSIST_NOW fixes the clock, for tests.
+files, ASSIST_GOAL_WORKSPACES (default ~/.cache/deliver/slots/goal-workspaces) pursue's list of goal workspaces,
+and ASSIST_PROJECTS_DIR (default ~/.claude/projects) the transcripts. ASSIST_NOW fixes the clock, for tests.
 """
 from __future__ import annotations
 
@@ -23,12 +26,15 @@ import sys
 from pathlib import Path
 
 import clock
+import current_work
 import items
 import owner
+import sessions
 import settings
+import spend
 import store
 import sweep
-import topics
+import tick
 import upkeep
 import view
 from errors import Refusal
@@ -45,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"agenda: {refusal}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return 10 if getattr(args, "acts", False) and result else 0
 
 
 def _changing():
@@ -61,7 +67,7 @@ def _fields(args: argparse.Namespace) -> dict:
 
 
 def _session(args: argparse.Namespace) -> str | None:
-    return args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return getattr(args, "session", None) or os.environ.get("CLAUDE_CODE_SESSION_ID")
 
 
 def _add(args, config, now):
@@ -144,6 +150,39 @@ def _off(args, config, now):
         return clock.set_off(agenda, config.timezone, args.first, args.last, args.clear)
 
 
+def _tick(args, config, now):
+    with _changing() as agenda:
+        return tick.tick(agenda, now, config, clock.working_days(agenda, config, store.state_dir()), _session(args))
+
+
+def _heartbeat(args, config, now):
+    with _changing() as agenda:
+        owner.check(agenda, _session(args))
+        return tick.record_heartbeat(agenda, now, config, _session(args), args.kind, args.cron_id, args.at)
+
+
+def _usage(args, config, now):
+    with _changing() as agenda:
+        assistant = (agenda["owner"] or {}).get("session") or _session(args)
+        return spend.record(agenda, now, config.timezone, args.weekly, args.resets, assistant, config.cap_percent)
+
+
+def _sweep_input(args, config, now):
+    with _reading() as agenda:
+        return sweep.prepare(agenda, now, config, clock.working_days(agenda, config, store.state_dir()),
+                             args.sources, store.state_dir())
+
+
+def _work(args, config, now):
+    with _reading() as agenda:
+        own = (agenda["owner"] or {}).get("session") or _session(args)
+        try:
+            others = sessions.others(own)
+        except OSError:
+            others = []
+        return current_work.describe(agenda, sessions.read_goals()[0], others)
+
+
 def _topic(change):
     def run(args, config, now):
         with _changing() as agenda:
@@ -213,6 +252,19 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--session", help="the session's id; defaults to CLAUDE_CODE_SESSION_ID")
 
     command("clock", _clock, "working day, working hours, quiet, and whether the morning brief is due")
+    command("tick", _tick, "the heartbeat: what the assistant session does now; exits 10 when that is anything") \
+        .set_defaults(acts=True)
+    heartbeat = command("heartbeat", _heartbeat, "record the cron job that is the assistant's heartbeat")
+    heartbeat.add_argument("kind", choices=("recurring", "once", "none"))
+    heartbeat.add_argument("--cron-id", help="the id CronCreate returned")
+    heartbeat.add_argument("--at", help="when a one-shot heartbeat fires")
+    usage = command("usage", _usage, "record the account's weekly usage and report what the assistant spends")
+    usage.add_argument("--weekly", type=float, required=True, help="the percent of the weekly limit used")
+    usage.add_argument("--resets", required=True, help="when the weekly limit resets")
+    command("work", _work, "the user's current work, for the sweeps to judge messages against")
+    sweep_input = command("sweep-input", _sweep_input,
+                          "make a folder for a sweep of these sources and write its input there")
+    sweep_input.add_argument("sources", nargs="*", help=", ".join(items.AGENT_SOURCES))
     command("briefed", _briefed, "record that today's morning brief was given")
 
     off = command("off", _off, "mark the user's days off, from the first to the last day given")
@@ -220,7 +272,7 @@ def _parser() -> argparse.ArgumentParser:
     off.add_argument("last", nargs="?")
     off.add_argument("--clear", action="store_true", help="clear the days instead")
 
-    for name, change in (("watch", topics.watch), ("unwatch", topics.unwatch)):
+    for name, change in (("watch", current_work.watch), ("unwatch", current_work.unwatch)):
         command(name, _topic(change), f"{name} a topic of the user's current work").add_argument("topic")
 
     command("config", _config, "the settings in effect and where they come from")
