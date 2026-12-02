@@ -160,12 +160,20 @@ class SlotTest(unittest.TestCase):
         self.finish(unlabelled)
         self.assertGreaterEqual(self.spans()["unlabelled"][0], self.spans()["big"][0])
 
-    def test_a_label_that_peaked_high_takes_more_slots_for_a_new_command(self):
-        self.history(("affected frontend", 30, 9000))
+    def test_a_label_that_peaked_high_twice_takes_more_slots_for_a_new_command(self):
+        self.history(("affected frontend", 30, 9000), ("affected frontend", 5, 800), ("affected frontend", 30, 5000))
         result = subprocess.run([sys.executable, str(SLOT), "--label", "affected frontend", "--", "true"], env=self.env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0)
-        self.assertIn("affected frontend takes 2 slots, not 1", result.stderr)
+        self.assertIn("affected frontend takes 2 slots, not 1: its last runs peaked at 4.9 GiB", result.stderr)
+
+    def test_one_run_that_peaked_high_sizes_no_other_command_under_its_label(self):
+        self.history(*[("targeted frontend", 3, 900)] * 3, ("targeted frontend", 82, 22735), ("targeted frontend", 2, 700))
+        result = subprocess.run([sys.executable, str(SLOT), "--label", "targeted frontend", "--", "true"], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("takes", result.stderr)
+        self.assertEqual((self.dir / "slots" / "runs.log").read_text().splitlines()[-1].split("\t")[2], "1")
 
     def test_a_job_with_no_history_keeps_its_turn(self):
         self.history(("first", 2))

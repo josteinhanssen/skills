@@ -101,7 +101,7 @@ Setup copies the role agents into each workspace, so a skill update doesn't reac
 Every build, test run, typecheck, dependency install and dev server runs through `scripts/slot.py`, directly or through `run-quiet.sh`, and waits for one of the machine's heavy-job slots (ADR [0006](docs/adr/0006-heavy-jobs-wait-for-a-slot.md)). Every session and workspace on the machine shares them.
 
 - The count comes from installed memory: 75% of it, less 8 GiB for the sessions, Docker and the desktop, in slots of 4 GiB. That's 3 slots on the 30 GiB devbox, 6 with its second stick, and 1 on a 16 GB Mac. `slot.py count` prints it, and `DELIVER_SLOTS` sets it instead.
-- A command takes one slot, the profile's Slots for its rung, or more when its last runs peaked higher. `slot.py status` shows who holds each slot, who waits, and the last runs with their peak memory.
+- A command takes one slot, the profile's Slots for its rung, or more when its last runs peaked higher, or when two of its rung's last five did. `slot.py status` shows who holds each slot, who waits, and the last runs with their peak memory.
 - The goals on a machine together build no more tickets at once than there are slots (`goal.py capacity`). A plain run builds a second ticket only when there is more than one.
 - The first in line takes its slots all at once, and a short rung run behind it may **backfill**: take free slots out of turn when its earlier runs say it ends before the first in line could start. No command starts while the load average is at the core count.
 

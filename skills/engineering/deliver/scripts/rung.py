@@ -11,6 +11,13 @@ starts with <rung> (`setup, once per worktree` is the setup rung) and whose Repo
 a --set value, and a placeholder left without one is an error. The label is `<rung> <repository>`,
 so slot.py's history of a rung's runs, and with it backfill, follows the rung, not the agent.
 
+A `{file}` placeholder takes test files or folders: each word of its value that isn't a flag must
+name one that exists here, or the rung refuses to run. A test runner reads any other word as a
+filter, and on 2026-12-01 `--set file=x` ran `npx vitest run x`, 2,100 tests at 22 GiB, under the
+targeted label. A --set for a placeholder the command lacks is named on stderr: it does nothing, and
+usually means the agent wanted another command, such as a browser spec written after the first
+code span, which runs through run-quiet.sh with a label of its own.
+
 The **affected** rung (`--set base=<sha>`, run at the worktree's root) runs `affected.py` first,
 with the arguments in the profile's `Affected selection, <repository>:` line plus `--base`:
 
@@ -19,8 +26,8 @@ with the arguments in the profile's `Affected selection, <repository>:` line plu
 - exit 3: the unit row instead, under the label `unit <repository>`, and the reason on stderr.
 
 The profile is DELIVER_PROFILE, or `docs/agents/delivery-profile.md` in the nearest directory above
-the current one that has it. Exit 64 on a usage error, 65 when the profile has no such rung or a
-placeholder has no value.
+the current one that has it. Exit 64 on a usage error, 65 when the profile has no such rung, a
+placeholder has no value, or a `{file}` names no file or folder.
 """
 from __future__ import annotations
 
@@ -110,11 +117,34 @@ def rungs(profile: str) -> dict[tuple[str, str], tuple[str, int]]:
     return found
 
 
-def fill(command: str, values: dict[str, str], where: str) -> str:
-    missing = sorted({name for name in PLACEHOLDER.findall(command) if name not in values})
+def fill(command: str, values: dict[str, str], where: str, ignore: tuple[str, ...] = ()) -> str:
+    """The command with its placeholders filled; `ignore` names values the rung takes for itself."""
+    used = set(PLACEHOLDER.findall(command))
+    missing = sorted(name for name in used if name not in values)
     if missing:
         raise ProfileError(f"{where} needs --set for {', '.join(missing)}")
+    unused = sorted(set(values) - used - set(ignore))
+    if unused:
+        print(f"rung: {where} runs `{command}`, the first code span in its Command cell, so it ignores --set "
+              f"{', '.join(unused)}. A command the rung table doesn't hold, such as one browser spec, runs through "
+              "`run-quiet.sh --slots <n> <label> <command>`.", file=sys.stderr)
+    if "file" in used:
+        check_paths(values["file"], where)
     return PLACEHOLDER.sub(lambda match: values[match.group(1)], command)
+
+
+def check_paths(value: str, where: str) -> None:
+    """Every word of a `{file}` value that isn't a flag names a file or folder here."""
+    try:
+        words = shlex.split(value)
+    except ValueError as error:
+        raise ProfileError(f"{where}: --set file={value} doesn't parse: {error}") from None
+    strays = [word for word in words if not word.startswith("-") and not Path(word).exists()]
+    if strays or not words:
+        raise ProfileError(
+            f"{where}: --set file={value} names no file or folder here ({', '.join(strays) or 'empty'}). A test "
+            "runner reads such a word as a filter, which can match the whole suite. Name test files or folders "
+            "from this directory, and write a flag's value after `=`.")
 
 
 def selection_arguments(profile: str, repository: str) -> list[str]:
@@ -146,14 +176,14 @@ def resolve(repository: str, rung: str, values: dict[str, str]) -> tuple[int, st
         if ("unit", repository) not in table:
             raise ProfileError(f"the profile has no unit rung for {repository} to fall back to")
         unit_command, unit_slots = table[("unit", repository)]
-        return unit_slots, f"unit {repository}", fill(unit_command, values, f"unit {repository}")
+        return unit_slots, f"unit {repository}", fill(unit_command, values, f"unit {repository}", ignore=("base",))
     if picked.returncode != 0:
         raise ProfileError(f"affected.py failed: {picked.stderr.strip()}")
     selection = picked.stdout.strip()
     if not selection:
         print(f"rung: {label}: nothing changed that a test could cover; nothing to run", file=sys.stderr)
         return 0, label, "true"
-    return slots, label, fill(command, dict(values, selection=selection), label)
+    return slots, label, fill(command, dict(values, selection=selection), label, ignore=("base",))
 
 
 def main(argv: list[str]) -> int:
