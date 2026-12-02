@@ -6,12 +6,38 @@ Reusable Claude Code skills. Install with the skills.sh CLI:
 npx skills add josteinhanssen/skills
 ```
 
-Skills live under `skills/<category>/<name>/SKILL.md`, the layout the installer expects, and are linked into `~/.claude/skills/`. The words the skills use are defined in [CONTEXT.md](CONTEXT.md); decisions about their design are in [docs/adr/](docs/adr/).
+Skills live under `skills/<category>/<name>/SKILL.md`, the layout the installer expects, and are linked into `~/.claude/skills/`. The words the skills use are defined in the glossaries that [CONTEXT-MAP.md](CONTEXT-MAP.md) lists; decisions about their design are in [docs/adr/](docs/adr/).
 
 | Skill | Purpose |
 |---|---|
 | `engineering/deliver` | Take the ADR and tickets from a grilling session to the integration branch and its dev deploy with sub-agents: Opus builds and checks its own risks, one strong review per batch |
 | `engineering/pursue` | Drive a goal the user sets ("get all of this deployed to test", "get this integration production ready") to its environment without the user: write the missing tickets, build them through deliver batches and quick batches, merge in rounds, and gather open questions for check-ins |
+| `personal/assist` | In progress. A long-running session on the devbox that keeps the user's agenda (to-dos, events, waiting-ons, heads-ups, notes, links) from what they tell it and from Slack, Linear, Outlook and their other Claude sessions, and says what to do now |
+
+## assist: design
+
+The user starts `/assist` in a session on the devbox, and it becomes the assistant session, which runs for weeks. It keeps the user's agenda: to-dos, events, waiting-ons, heads-ups, notes and links, with reminders set on to-dos and events. It fills the agenda from what the user tells it and from its sources (every Slack channel, Linear, Outlook mail and calendar, and the other Claude sessions on the devbox). It shows what to do now in a pane beside the session and a band in every devbox session, gives a morning brief each working day, and pushes only reminders and what can't wait. ADR [0008](docs/adr/0008-assistant-session.md) records the decisions; the words are in the assistant's [glossary](skills/personal/CONTEXT.md).
+
+It is built in three stages. The first, the agenda script, is in. The playbook (sources, sweeps, the brief and reminders) and the mod (the pane, the band and `/jot`) follow.
+
+### The agenda
+
+`scripts/agenda.py` owns the agenda, a JSON file in `~/.local/state/assist/` that only the user can read. The session, the sweeps' results and the mod's presses all change it through the script, under a lock. Every command prints JSON; a refused request says why on stderr, exits 2 and changes nothing.
+
+| Command | What it does |
+|---|---|
+| `add <kind> <title>` | adds a to-do, event, waiting-on, heads-up, note or link, with `--due`, `--remind`, `--start`/`--end`, `--url`, `--text`, and `--source`/`--ref`/`--link` for one from a source. One from a source keeps its title and link, not the message's text. A source ref belongs to one item, so adding it again finds that item |
+| `edit`, `attach`, `done`, `dismiss`, `snooze`, `reopen`, `delete` | change an item; `attach` records another source for it, and `snooze <id> none` wakes it |
+| `apply <file or ->` | a sweep's result: items to add, each with any other sources it was seen in, sources to attach, source refs that show items done, the calendar's days off for a span, and how far each source was read. A ref already held updates an open item's times and leaves a closed one closed. Malformed, the result is refused whole; an item the user deleted meanwhile is skipped. It never closes an item the user entered |
+| `view` | the open items in sections (overdue, today, sessions, asks, waiting, heads-ups, upcoming), the next event, snoozed items, notes, links, watched topics, the sources and the failing ones, the log, and whether the assistant is up |
+| `due`, `reminded` | reminders whose time has come, marked late when they're over ten minutes past their time or their snooze, and recording that one went out |
+| `prune` | expires heads-ups from sources after three working days and deletes what has been closed for 30 days |
+| `claim`, `beat` | one assistant session at a time; another takes the agenda over once the first one's process is gone, or with `--force` |
+| `clock`, `briefed`, `off` | working day, working hours, quiet for pushes, whether the morning brief is due and when the last working day ended; recording the brief; the user's days off |
+| `watch`, `unwatch` | topics that count as the user's current work |
+| `config` | the settings in effect |
+
+The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time, the sweep interval, the daily cap, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). Yearly rules on a fixed date are read, and a calendar with any other rule is refused rather than guessed at. A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `python3 agenda_test.py` and `python3 workdays_test.py` in `scripts/`.
 
 ## pursue: design
 
@@ -218,7 +244,8 @@ What it taught the skill:
 ### Repository layout
 
 ```
-CONTEXT.md                 the words the skill uses
+CONTEXT-MAP.md             the glossaries and how their contexts relate
+CONTEXT.md                 the words deliver and pursue use
 docs/adr/                  design decisions
 skills/engineering/deliver/
   SKILL.md                 commands, words, principles
@@ -233,4 +260,7 @@ skills/engineering/pursue/
   reference/               the goal playbook and setup
   scripts/                 goal state (questions, cap, merge rounds, lock, heartbeat, event log, the view's document) and the Stop hook
   view/                    the goal view, an optional Claude Code mod: manifest, hooks module and its test, state contract
+skills/personal/
+  CONTEXT.md               the words the assistant uses
+  assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps, upkeep, ownership, watched topics, the view's document, and their tests
 ```
