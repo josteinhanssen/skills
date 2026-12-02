@@ -35,7 +35,7 @@ Something another person owes the user, such as an answer they asked for or a re
 _Avoid_: delegated, pending, follow-up (a deliver term)
 
 **Heads-up**:
-Something that touches the user's current work but asks nothing of them. It drops off after three working days or when the user dismisses it.
+Something that touches the user's current work but asks nothing of them. One from a source drops off after three working days; any heads-up goes when the user dismisses it.
 _Avoid_: FYI, notification, alert
 
 **Note**:

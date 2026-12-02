@@ -1,8 +1,8 @@
 """The agenda as the views and the session read it: open items in sections, ordered by when they need the user.
 
 Sections, in order: overdue to-dos; today's to-dos and events; sessions that wait on the user; other asks; waiting-ons;
-heads-ups; and what is upcoming after today. Notes and links are lists of their own, and snoozed items are only
-counted. `next` is the event in progress, or else the next one with a time of day.
+heads-ups; and what is upcoming after today. Notes, links and snoozed items are lists of their own. `next` is the
+event in progress, or else the next one with a time of day.
 """
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import items
 from times import day_of, is_moment, moment_of, parse_moment, parse_when
 
 SECTIONS = ("overdue", "today", "sessions", "asks", "waiting", "headsUps", "upcoming")
+KIND_SECTIONS = {"waiting": "waiting", "heads-up": "headsUps"}  # the kinds that always go to one section
+LISTS = {"note": "notes", "link": "links"}
 NEWEST_FIRST = {"headsUps"}
 SESSION_SOURCES = {"session", "goal"}
 LOG_LENGTH = 20
@@ -19,16 +21,13 @@ LOG_LENGTH = 20
 
 def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict) -> dict:
     placed: dict[str, list] = {name: [] for name in SECTIONS}
-    notes, links, snoozed = [], [], 0
-    for item in agenda["items"].values():
-        if item["status"] != "open":
-            continue
+    lists: dict[str, list[dict]] = {name: [] for name in LISTS.values()}
+    snoozed = []
+    for item in filter(items.is_open, agenda["items"].values()):
         if items.is_snoozed(item, now, tz):
-            snoozed += 1
-        elif item["kind"] == "note":
-            notes.append(item)
-        elif item["kind"] == "link":
-            links.append(item)
+            snoozed.append((parse_moment(item["snoozedUntil"], tz), items.numeric(item["id"]), item))
+        elif item["kind"] in LISTS:
+            lists[LISTS[item["kind"]]].append(item)
         else:
             spot = _place(item, now, tz)
             if spot:
@@ -40,10 +39,9 @@ def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict) -> dict:
         "assistant": assistant,
         "next": _next_event(agenda, now, tz),
         "sections": sections,
-        "counts": {s["name"]: len(s["items"]) for s in sections},
-        "snoozed": snoozed,
-        "notes": _newest_first(notes, tz),
-        "links": _newest_first(links, tz),
+        "counts": {**{s["name"]: len(s["items"]) for s in sections}, "snoozed": len(snoozed)},
+        "snoozed": _ordered(snoozed, False),
+        **{name: _newest_first(found, tz) for name, found in lists.items()},
         "watch": agenda["watch"],
         "sources": sources,
         "failing": sorted(name for name, state in sources.items() if not state["ok"]),
@@ -52,18 +50,18 @@ def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict) -> dict:
 
 
 def _place(item: dict, now: datetime, tz: tzinfo) -> tuple[str, datetime] | None:
-    kind, created = item["kind"], parse_moment(item["createdAt"], tz)
+    """The section an open item goes in and the moment it sorts by, or None for an event that has ended."""
+    kind = item["kind"]
+    if kind in KIND_SECTIONS:
+        return KIND_SECTIONS[kind], parse_moment(item["createdAt"], tz)
     if kind == "event":
         start, end = items.event_span(item, tz)
         if end <= now:
             return None
         return ("today" if start.date() <= now.date() else "upcoming"), start
-    if kind == "waiting":
-        return "waiting", created
-    if kind == "heads-up":
-        return "headsUps", created
     if "due" not in item:
-        return ("sessions" if items.has_source(item, SESSION_SOURCES) else "asks"), created
+        section = "sessions" if items.has_source(item, SESSION_SOURCES) else "asks"
+        return section, parse_moment(item["createdAt"], tz)
     due = parse_when(item["due"], tz)
     overdue = due < now if is_moment(due) else day_of(due) < now.date()
     if overdue:
@@ -82,8 +80,8 @@ def _newest_first(found: list[dict], tz: tzinfo) -> list[dict]:
 def _next_event(agenda: dict, now: datetime, tz: tzinfo) -> dict | None:
     """The timed event in progress that started first, or else the soonest one to come."""
     current, coming = [], []
-    for item in agenda["items"].values():
-        if item["kind"] != "event" or item["status"] != "open" or items.is_snoozed(item, now, tz):
+    for item in filter(items.is_open, agenda["items"].values()):
+        if item["kind"] != "event" or items.is_snoozed(item, now, tz):
             continue
         if not is_moment(parse_when(item["start"], tz)):
             continue

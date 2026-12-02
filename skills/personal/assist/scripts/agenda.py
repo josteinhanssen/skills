@@ -22,19 +22,18 @@ import os
 import sys
 from pathlib import Path
 
-import days
+import clock
 import items
 import owner
 import settings
 import store
 import sweep
+import topics
 import upkeep
 import view
-import work
 from errors import Refusal
+from items import SourceRef
 from times import now as current_time
-
-ITEM_FIELDS = ("due", "remind", "start", "end", "url", "text")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -58,13 +57,17 @@ def _reading():
 
 
 def _fields(args: argparse.Namespace) -> dict:
-    return {key: getattr(args, key) for key in ITEM_FIELDS}
+    return {key: getattr(args, key) for key in items.FIELDS}
+
+
+def _session(args: argparse.Namespace) -> str | None:
+    return args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
 
 
 def _add(args, config, now):
+    refs = (SourceRef.of(args.source, args.ref, args.link),) if args.source or args.ref or args.link else ()
     with _changing() as agenda:
-        return items.add(agenda, now, config.timezone, args.kind, args.title, source=args.source, ref=args.ref,
-                         link=args.link, **_fields(args))
+        return items.add(agenda, now, config.timezone, args.kind, args.title, refs, **_fields(args))
 
 
 def _edit(args, config, now):
@@ -73,8 +76,9 @@ def _edit(args, config, now):
 
 
 def _attach(args, config, now):
+    ref = SourceRef.of(args.source, args.ref, args.link)
     with _changing() as agenda:
-        return items.attach(agenda, now, args.id, args.source, args.ref, args.link)
+        return items.attach(agenda, now, args.id, ref)
 
 
 def _on_item(change):
@@ -112,42 +116,39 @@ def _due(args, config, now):
 
 def _prune(args, config, now):
     with _changing() as agenda:
-        return upkeep.prune(agenda, now, config.timezone, days.working_days(agenda, config, store.state_dir()))
+        return upkeep.prune(agenda, now, config.timezone, clock.working_days(agenda, config, store.state_dir()))
 
 
 def _claim(args, config, now):
     with _changing() as agenda:
-        return owner.claim(agenda, now, args.session or os.environ.get("CLAUDE_CODE_SESSION_ID"), args.force)
+        return owner.claim(agenda, now, _session(args), args.force)
 
 
 def _beat(args, config, now):
     with _changing() as agenda:
-        return owner.beat(agenda, now, args.session or os.environ.get("CLAUDE_CODE_SESSION_ID"))
+        return owner.beat(agenda, now, _session(args))
 
 
 def _clock(args, config, now):
     with _reading() as agenda:
-        return days.clock(agenda, now, config, days.working_days(agenda, config, store.state_dir()))
+        return clock.clock(agenda, now, config, clock.working_days(agenda, config, store.state_dir()))
 
 
 def _briefed(args, config, now):
     with _changing() as agenda:
-        return days.briefed(agenda, now)
+        return clock.briefed(agenda, now)
 
 
 def _off(args, config, now):
     with _changing() as agenda:
-        return days.set_off(agenda, config.timezone, args.first, args.last, args.clear)
+        return clock.set_off(agenda, config.timezone, args.first, args.last, args.clear)
 
 
-def _watch(args, config, now):
-    with _changing() as agenda:
-        return work.watch(agenda, args.topic)
-
-
-def _unwatch(args, config, now):
-    with _changing() as agenda:
-        return work.unwatch(agenda, args.topic)
+def _topic(change):
+    def run(args, config, now):
+        with _changing() as agenda:
+            return change(agenda, args.topic)
+    return run
 
 
 def _config(args, config, now):
@@ -164,41 +165,37 @@ def _parser() -> argparse.ArgumentParser:
         return sub
 
     def item_fields(sub: argparse.ArgumentParser, clearing: bool) -> None:
-        clear = " (none clears it)" if clearing else ""
-        sub.add_argument("--due", help=f"a to-do's or waiting-on's date or time{clear}")
-        sub.add_argument("--remind", help=f"when to remind, a date and time{clear}")
-        sub.add_argument("--start", help="an event's start: a date for all day, or a date and time")
-        sub.add_argument("--end", help=f"an event's end; an all-day event's last day{clear}")
-        sub.add_argument("--url", help="a link's URL")
-        sub.add_argument("--text", help=f"more than the title holds{clear}")
+        for key, field in items.FIELDS.items():
+            sub.add_argument(f"--{key}", help=field.help + (f" ({items.CLEAR} clears it)" if clearing else ""))
 
-    add = command("add", _add, "add an item, or find the open one with the same source ref")
+    def source_ref(sub: argparse.ArgumentParser, required: bool) -> None:
+        sub.add_argument("--source", required=required, help=f"where it was seen: {', '.join(items.SOURCES)}")
+        sub.add_argument("--ref", required=required, help="the source's own id for it, such as a Slack message's ts")
+        sub.add_argument("--link", help="a link to it in the source")
+
+    add = command("add", _add, "add an item, or find the one that already holds its source ref")
     add.add_argument("kind", choices=items.KINDS)
     add.add_argument("title")
     item_fields(add, clearing=False)
-    add.add_argument("--source", help=f"where it came from: {', '.join(items.SOURCES)}")
-    add.add_argument("--ref", help="the source's own id for it, such as a Slack message's channel/ts")
-    add.add_argument("--link", help="a link to it in the source")
+    source_ref(add, required=False)
 
     edit = command("edit", _edit, "change an item")
     edit.add_argument("id")
     edit.add_argument("--title")
     item_fields(edit, clearing=True)
 
-    attach = command("attach", _attach, "record that an open item was also seen in another source")
+    attach = command("attach", _attach, "record that an item was also seen in another source")
     attach.add_argument("id")
-    attach.add_argument("--source", required=True)
-    attach.add_argument("--ref", required=True)
-    attach.add_argument("--link")
+    source_ref(attach, required=True)
 
     for name, change, help_text in (("done", items.done, "mark a to-do or waiting-on done"),
                                     ("dismiss", items.dismiss, "dismiss an item the user doesn't need"),
                                     ("reopen", items.reopen, "open a closed item again"),
                                     ("delete", items.delete, "delete an item, such as a note or link"),
-                                    ("reminded", upkeep.reminded, "record that an item's reminder went out")):
+                                    ("reminded", items.reminded, "record that an item's reminder went out")):
         command(name, _on_item(change), help_text).add_argument("id")
 
-    snooze = command("snooze", _snooze, "hide an item until a date or time")
+    snooze = command("snooze", _snooze, f"hide an item until a date or time; {items.CLEAR} wakes it")
     snooze.add_argument("id")
     snooze.add_argument("until")
 
@@ -207,25 +204,24 @@ def _parser() -> argparse.ArgumentParser:
 
     command("view", _view, "the agenda for the views and the session")
     command("due", _due, "reminders whose time has come")
-    command("prune", _prune, "expire old heads-ups and delete what has been closed for 30 days")
+    command("prune", _prune, "expire old heads-ups from sources and delete what has been closed for 30 days")
 
-    for name, run, help_text in (("claim", _claim, "make this session the assistant"),
-                                 ("beat", _beat, "record that the assistant is alive")):
-        sub = command(name, run, help_text)
+    claim = command("claim", _claim, "make this session the assistant")
+    claim.add_argument("--force", action="store_true", help="take over from a session that still runs")
+    beat = command("beat", _beat, "record that the assistant is alive")
+    for sub in (claim, beat):
         sub.add_argument("--session", help="the session's id; defaults to CLAUDE_CODE_SESSION_ID")
-        if name == "claim":
-            sub.add_argument("--force", action="store_true", help="take over from a session that still runs")
 
     command("clock", _clock, "working day, working hours, quiet, and whether the morning brief is due")
     command("briefed", _briefed, "record that today's morning brief was given")
 
-    off = command("off", _off, "mark days off, from the first to the last day given")
+    off = command("off", _off, "mark the user's days off, from the first to the last day given")
     off.add_argument("first")
     off.add_argument("last", nargs="?")
     off.add_argument("--clear", action="store_true", help="clear the days instead")
 
-    for name, run in (("watch", _watch), ("unwatch", _unwatch)):
-        command(name, run, f"{name} a topic of the user's current work").add_argument("topic")
+    for name, change in (("watch", topics.watch), ("unwatch", topics.unwatch)):
+        command(name, _topic(change), f"{name} a topic of the user's current work").add_argument("topic")
 
     command("config", _config, "the settings in effect and where they come from")
     return parser

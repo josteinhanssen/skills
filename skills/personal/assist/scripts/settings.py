@@ -29,12 +29,12 @@ CLOCK_TIME = re.compile(r"^\d{2}:\d{2}$")
 
 @dataclass(frozen=True)
 class Settings:
+    """The settings the agenda acts on. The sweep interval and the daily cap are checked here and read by the
+    playbook from `agenda.py config`."""
     timezone: ZoneInfo
     start: time
     end: time
     brief: time
-    sweep_minutes: int
-    daily_cap_percent: float
     country: str | None
     ics: str | None
     effective: dict
@@ -84,8 +84,7 @@ def _parse(effective: dict) -> Settings:
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 100:
         raise Refusal("dailyCapPercent must be a number above 0 and at most 100")
     country, ics = _holidays(effective["holidays"])
-    return Settings(timezone, start, end, _clock("brief", effective["brief"]), sweep, float(cap), country, ics,
-                    effective)
+    return Settings(timezone, start, end, _clock("brief", effective["brief"]), country, ics, effective)
 
 
 def _clock(name: str, value: object) -> time:

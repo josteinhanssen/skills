@@ -4,8 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, tzinfo
 
 import items
-from errors import Refusal
-from times import iso, parse_moment
+from times import parse_moment
 from workdays import WorkingDays
 
 HEADS_UP_WORKING_DAYS = 3
@@ -14,31 +13,30 @@ LATE = timedelta(minutes=10)
 
 
 def due(agenda: dict, now: datetime, tz: tzinfo) -> list[dict]:
-    """Open, unsnoozed items whose reminder time has come and that haven't reminded yet, oldest first."""
+    """Open, unsnoozed items whose reminder time has come and that haven't reminded yet, oldest first.
+
+    A reminder is late when it is more than ten minutes past its time, or past the end of the snooze that held it.
+    """
     found = []
     for item in agenda["items"].values():
-        if item["status"] != "open" or "remind" not in item or "remindedAt" in item:
+        if not items.is_open(item) or "remind" not in item or "remindedAt" in item:
             continue
         remind = parse_moment(item["remind"], tz)
-        if remind <= now and not items.is_snoozed(item, now, tz):
-            found.append((remind, items.numeric(item["id"]), {
-                "id": item["id"], "kind": item["kind"], "title": item["title"], "remind": item["remind"],
-                "late": now - remind > LATE}))
+        if remind > now or items.is_snoozed(item, now, tz):
+            continue
+        owed = max(remind, parse_moment(item["snoozedUntil"], tz)) if "snoozedUntil" in item else remind
+        found.append((remind, items.numeric(item["id"]), {
+            "id": item["id"], "kind": item["kind"], "title": item["title"], "remind": item["remind"],
+            "late": now - owed > LATE}))
     return [entry for *_, entry in sorted(found, key=lambda f: f[:2])]
 
 
-def reminded(agenda: dict, now: datetime, item_id: str) -> dict:
-    item = items.find(agenda, item_id)
-    if "remind" not in item:
-        raise Refusal(f"item {item_id} has no reminder")
-    item["remindedAt"] = iso(now)
-    return item
-
-
 def prune(agenda: dict, now: datetime, tz: tzinfo, working: WorkingDays) -> dict:
+    """Expires heads-ups from a source after three working days, and deletes what has been closed for 30 days."""
     expired = []
     for item in list(agenda["items"].values()):
-        if item["kind"] == "heads-up" and item["status"] == "open" and _heads_up_ends(item, tz, working) <= now:
+        if (item["kind"] == "heads-up" and items.is_open(item) and item["origin"] != items.USER
+                and _heads_up_ends(item, tz, working) <= now):
             items.expire(agenda, now, item)
             expired.append(item["id"])
     cutoff = now - KEEP
@@ -56,7 +54,7 @@ def _heads_up_ends(item: dict, tz: tzinfo, working: WorkingDays) -> datetime:
 
 
 def _old(item: dict, cutoff: datetime, tz: tzinfo) -> bool:
-    if item["status"] != "open":
+    if not items.is_open(item):
         return parse_moment(item["closedAt"], tz) <= cutoff
     if item["kind"] == "event":
         return items.event_span(item, tz)[1] <= cutoff

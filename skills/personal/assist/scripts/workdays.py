@@ -8,6 +8,7 @@ import hashlib
 import os
 import time
 import urllib.request
+from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import cache
 from pathlib import Path
@@ -50,25 +51,78 @@ def norway(year: int) -> dict[date, str]:
 COUNTRIES: dict[str, Callable[[int], dict[date, str]]] = {"NO": norway}
 
 
-def parse_ics(text: str) -> set[date]:
-    """The days an ICS calendar's events cover. An all-day event's DTEND is the day after its last."""
+@dataclass(frozen=True)
+class YearlyDay:
+    """A day an RRULE:FREQ=YEARLY repeats, from its first year to its last (None: for ever)."""
+    first: date
+    last_year: int | None
+
+
+@dataclass(frozen=True)
+class IcsHolidays:
+    days: frozenset[date]
+    yearly: tuple[YearlyDay, ...] = ()
+
+    def of_year(self, year: int) -> set[date]:
+        found = {day for day in self.days if day.year == year}
+        for rule in self.yearly:
+            if rule.first.year <= year and (rule.last_year is None or year <= rule.last_year):
+                try:
+                    found.add(rule.first.replace(year=year))
+                except ValueError:  # 29 February, in a year without one
+                    pass
+        return found
+
+
+def parse_ics(text: str) -> IcsHolidays:
+    """The days an ICS calendar's events cover. An all-day event's DTEND is the day after its last.
+
+    Events that repeat by RRULE:FREQ=YEARLY on their own date are read; any other rule is refused, since a holiday
+    it would place can't be guessed.
+    """
     days: set[date] = set()
-    in_event = False
-    start = end = None
+    yearly: list[YearlyDay] = []
+    in_event, start, end, rule = False, None, None, None
     for line in _unfolded(text):
         name, _, value = line.partition(":")
         key, value = name.split(";", 1)[0].strip().upper(), value.strip()
         if key == "BEGIN" and value.upper() == "VEVENT":
-            in_event, start, end = True, None, None
+            in_event, start, end, rule = True, None, None, None
         elif key == "END" and value.upper() == "VEVENT":
             if start:
-                days |= _event_days(start, end)
+                covered = _event_days(start, end)
+                if rule:
+                    last_year = _last_year(rule, min(covered))
+                    yearly += [YearlyDay(day, last_year) for day in sorted(covered)]
+                else:
+                    days |= covered
             in_event = False
         elif in_event and key == "DTSTART":
             start = value
         elif in_event and key == "DTEND":
             end = value
-    return days
+        elif in_event and key == "RRULE":
+            rule = value
+    return IcsHolidays(frozenset(days), tuple(yearly))
+
+
+def _last_year(rule: str, first: date) -> int | None:
+    try:
+        parts = dict(part.split("=", 1) for part in rule.upper().split(";") if part)
+    except ValueError:
+        parts = {}
+    same_date = {"BYMONTH": str(first.month), "BYMONTHDAY": str(first.day), "INTERVAL": "1"}
+    readable = parts.get("FREQ") == "YEARLY" and all(
+        key in ("FREQ", "UNTIL", "COUNT", "WKST") or same_date.get(key) == value for key, value in parts.items())
+    if not readable:
+        raise Refusal(f"the holiday calendar has a rule this can't read (RRULE:{rule}); "
+                      "use a calendar that lists each year's days")
+    if "COUNT" in parts:
+        return first.year + int(parts["COUNT"]) - 1
+    if "UNTIL" in parts:
+        until = _ics_date(parts["UNTIL"])
+        return until.year if (first.month, first.day) <= (until.month, until.day) else until.year - 1
+    return None
 
 
 def _unfolded(text: str) -> list[str]:
@@ -97,7 +151,7 @@ def _event_days(start: str, end: str | None) -> set[date]:
     return {first + timedelta(days=n) for n in range(max(1, (after - first).days))}
 
 
-def ics_days(source: str, cache_dir: Path) -> set[date]:
+def ics_days(source: str, cache_dir: Path) -> IcsHolidays:
     """The days in an ICS calendar at a path or URL. A URL's copy is kept a week, and used when a fetch fails."""
     if source.startswith(ICS_SCHEMES):
         return parse_ics(_fetched(source, cache_dir))
@@ -131,18 +185,20 @@ def holiday_calendar(country: str | None, ics: str | None, cache_dir: Path) -> C
     rules = COUNTRIES[country] if country else None
 
     @cache
-    def calendar_days() -> frozenset[date]:
-        return frozenset(ics_days(ics, cache_dir)) if ics else frozenset()
+    def calendar() -> IcsHolidays:
+        return ics_days(ics, cache_dir) if ics else IcsHolidays(frozenset())
 
     @cache
     def of_year(year: int) -> set[date]:
         days = set(rules(year)) if rules else set()
-        return days | {day for day in calendar_days() if day.year == year}
+        return days | calendar().of_year(year)
 
     return of_year
 
 
 class WorkingDays:
+    SEARCH_DAYS = 3660  # ten years: a calendar with no working day in that time is wrong
+
     def __init__(self, holidays: Callable[[int], set[date]], days_off: Iterable[date] = ()):
         self._holidays = holidays
         self._days_off = set(days_off)
@@ -153,8 +209,18 @@ class WorkingDays:
     def add(self, start: date, count: int) -> date:
         """The day `count` working days after `start`."""
         day = start
-        while count > 0:
-            day += timedelta(days=1)
-            if self.is_working(day):
-                count -= 1
+        for _ in range(count):
+            day = self._next(day, 1)
         return day
+
+    def previous(self, day: date) -> date:
+        """The last working day before `day`."""
+        return self._next(day, -1)
+
+    def _next(self, start: date, step: int) -> date:
+        day = start
+        for _ in range(self.SEARCH_DAYS):
+            day += timedelta(days=step)
+            if self.is_working(day):
+                return day
+        raise Refusal(f"the holiday calendar leaves no working day within ten years of {start}")

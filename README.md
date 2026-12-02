@@ -26,18 +26,18 @@ It is built in three stages. The first, the agenda script, is in. The playbook (
 
 | Command | What it does |
 |---|---|
-| `add <kind> <title>` | adds a to-do, event, waiting-on, heads-up, note or link, with `--due`, `--remind`, `--start`/`--end`, `--url`, `--text`, and `--source`/`--ref`/`--link` for one from a source; the same source ref finds the open item instead |
-| `edit`, `attach`, `done`, `dismiss`, `snooze`, `reopen`, `delete` | change an item; `attach` records another source for it |
-| `apply <file or ->` | a sweep's result: items to add, sources to attach, source refs that show items done, days off, and how each source fared. It lands whole or not at all, and never closes an item the user entered |
-| `view` | the open items in sections (overdue, today, sessions, asks, waiting, heads-ups, upcoming), the next event, notes, links, watched topics, failing sources, the log, and whether the assistant is up |
-| `due`, `reminded` | reminders whose time has come, marked late when they're over ten minutes old, and recording that one went out |
-| `prune` | expires heads-ups after three working days and deletes what has been closed for 30 days |
+| `add <kind> <title>` | adds a to-do, event, waiting-on, heads-up, note or link, with `--due`, `--remind`, `--start`/`--end`, `--url`, `--text`, and `--source`/`--ref`/`--link` for one from a source. One from a source keeps its title and link, not the message's text. A source ref belongs to one item, so adding it again finds that item |
+| `edit`, `attach`, `done`, `dismiss`, `snooze`, `reopen`, `delete` | change an item; `attach` records another source for it, and `snooze <id> none` wakes it |
+| `apply <file or ->` | a sweep's result: items to add, each with any other sources it was seen in, sources to attach, source refs that show items done, the calendar's days off for a span, and how far each source was read. A ref already held updates an open item's times and leaves a closed one closed. Malformed, the result is refused whole; an item the user deleted meanwhile is skipped. It never closes an item the user entered |
+| `view` | the open items in sections (overdue, today, sessions, asks, waiting, heads-ups, upcoming), the next event, snoozed items, notes, links, watched topics, the sources and the failing ones, the log, and whether the assistant is up |
+| `due`, `reminded` | reminders whose time has come, marked late when they're over ten minutes past their time or their snooze, and recording that one went out |
+| `prune` | expires heads-ups from sources after three working days and deletes what has been closed for 30 days |
 | `claim`, `beat` | one assistant session at a time; another takes the agenda over once the first one's process is gone, or with `--force` |
-| `clock`, `briefed`, `off` | working day, working hours, quiet for pushes, whether the morning brief is due; recording the brief; days off |
+| `clock`, `briefed`, `off` | working day, working hours, quiet for pushes, whether the morning brief is due and when the last working day ended; recording the brief; the user's days off |
 | `watch`, `unwatch` | topics that count as the user's current work |
 | `config` | the settings in effect |
 
-The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time, the sweep interval, the daily cap, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `python3 agenda_test.py` and `python3 workdays_test.py` in `scripts/`.
+The settings are in `~/.config/assist/config.json`: timezone, working hours, the brief's time, the sweep interval, the daily cap, and the holiday calendar. Norway's holidays are built in and the default; anyone else gives their country's public holiday calendar as an ICS file or URL (`"holidays": {"ics": "<file or URL>"}`). Yearly rules on a fixed date are read, and a calendar with any other rule is refused rather than guessed at. A URL's copy is kept a week and used when a fetch fails. The scripts use only the standard library. Run the tests with `python3 agenda_test.py` and `python3 workdays_test.py` in `scripts/`.
 
 ## pursue: design
 
@@ -262,5 +262,5 @@ skills/engineering/pursue/
   view/                    the goal view, an optional Claude Code mod: manifest, hooks module and its test, state contract
 skills/personal/
   CONTEXT.md               the words the assistant uses
-  assist/scripts/          the agenda: its command line, settings, working days, items, sweeps, upkeep, ownership, the view's document, and their tests
+  assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps, upkeep, ownership, watched topics, the view's document, and their tests
 ```

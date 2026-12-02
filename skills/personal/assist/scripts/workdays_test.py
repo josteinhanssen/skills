@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from errors import Refusal  # noqa: E402
 from workdays import WorkingDays, norway, parse_ics  # noqa: E402
+
+
+def calendar(*events: str) -> str:
+    return "BEGIN:VCALENDAR\r\n" + "".join(f"BEGIN:VEVENT\r\n{e}END:VEVENT\r\n" for e in events) + "END:VCALENDAR\r\n"
 
 
 class NorwayTest(unittest.TestCase):
@@ -29,16 +34,32 @@ class NorwayTest(unittest.TestCase):
 
 class IcsTest(unittest.TestCase):
     def test_dates_spans_times_and_folded_lines(self):
-        text = (
-            "BEGIN:VCALENDAR\r\n"
-            "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20261224\r\nDTEND;VALUE=DATE:20261227\r\n"
-            "SUMMARY:Christmas, a long name that the calendar\r\n  folds onto a second line\r\nEND:VEVENT\r\n"
-            "BEGIN:VEVENT\r\nDTSTART:20261231T000000Z\r\nSUMMARY:New Year's Eve\r\nEND:VEVENT\r\n"
-            "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:\r\n 20270101\r\nEND:VEVENT\r\n"
-            "END:VCALENDAR\r\n"
-        )
-        self.assertEqual(parse_ics(text), {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 26),
-                                           date(2026, 12, 31), date(2027, 1, 1)})
+        holidays = parse_ics(calendar(
+            "DTSTART;VALUE=DATE:20261224\r\nDTEND;VALUE=DATE:20261227\r\n"
+            "SUMMARY:Christmas, a long name that the calendar\r\n  folds onto a second line\r\n",
+            "DTSTART:20261231T000000Z\r\nSUMMARY:New Year's Eve\r\n",
+            "DTSTART;VALUE=DATE:\r\n 20270101\r\n",
+        ))
+        self.assertEqual(holidays.of_year(2026), {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 26),
+                                                  date(2026, 12, 31)})
+        self.assertEqual(holidays.of_year(2027), {date(2027, 1, 1)})
+
+    def test_a_yearly_rule(self):
+        holidays = parse_ics(calendar(
+            "DTSTART;VALUE=DATE:20250704\r\nRRULE:FREQ=YEARLY\r\nSUMMARY:Independence Day\r\n",
+            "DTSTART;VALUE=DATE:20250101\r\nRRULE:FREQ=YEARLY;UNTIL=20270101\r\n",
+            "DTSTART;VALUE=DATE:20251111\r\nRRULE:FREQ=YEARLY;COUNT=2\r\n",
+        ))
+        self.assertEqual(holidays.of_year(2024), set())
+        self.assertIn(date(2028, 7, 4), holidays.of_year(2028))
+        self.assertIn(date(2027, 1, 1), holidays.of_year(2027))
+        self.assertNotIn(date(2028, 1, 1), holidays.of_year(2028))
+        self.assertIn(date(2026, 11, 11), holidays.of_year(2026))
+        self.assertNotIn(date(2027, 11, 11), holidays.of_year(2027))
+
+    def test_a_rule_it_cannot_read_is_refused(self):
+        with self.assertRaises(Refusal):
+            parse_ics(calendar("DTSTART;VALUE=DATE:20251127\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH\r\n"))
 
 
 class WorkingDaysTest(unittest.TestCase):
@@ -54,6 +75,17 @@ class WorkingDaysTest(unittest.TestCase):
     def test_counting_over_easter(self):
         self.assertEqual(self.days.add(date(2026, 4, 1), 1), date(2026, 4, 7))
         self.assertEqual(self.days.add(date(2026, 12, 2), 3), date(2026, 12, 8))
+
+    def test_the_working_day_before(self):
+        self.assertEqual(self.days.previous(date(2026, 12, 7)), date(2026, 12, 3))
+        self.assertEqual(self.days.previous(date(2026, 4, 7)), date(2026, 4, 1))
+
+    def test_a_calendar_with_no_working_days_is_refused(self):
+        every_day = WorkingDays(holidays=lambda year: {date(year, 1, 1) + timedelta(days=n) for n in range(366)})
+        with self.assertRaises(Refusal):
+            every_day.add(date(2026, 1, 1), 1)
+        with self.assertRaises(Refusal):
+            every_day.previous(date(2026, 1, 1))
 
 
 if __name__ == "__main__":

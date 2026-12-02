@@ -1,27 +1,33 @@
 """A sweep's result, applied to the agenda in one step.
 
-The document a sweep agent returns:
+The document a sweep agent returns, every part optional:
 
-    {"swept":  {"slack": {"ok": true}, "mail": {"ok": false, "error": "..."}},
-     "add":    [{"kind": "todo", "title": "...", "source": "slack", "ref": "...", "link": "...", "due": "..."}],
-     "attach": [{"id": "7", "source": "linear", "ref": "ATE-1", "link": "..."}],
-     "close":  [{"source": "slack", "ref": "...", "reason": "you replied in the thread"}],
-     "off":    ["2026-12-24"]}
+    {"swept":       {"slack": {"ok": true, "readUpTo": "<when it read up to>"},
+                     "mail": {"ok": false, "error": "..."}},
+     "add":         [{"kind": "todo", "title": "...", "source": "slack", "ref": "...", "link": "...",
+                      "due": "...", "also": [{"source": "linear", "ref": "ATE-1", "link": "..."}]}],
+     "attach":      [{"id": "7", "source": "linear", "ref": "ATE-1", "link": "..."}],
+     "close":       [{"source": "slack", "ref": "...", "reason": "you replied in the thread"}],
+     "calendarOff": {"from": "2026-12-01", "to": "2027-02-28", "days": ["2026-12-24"]}}
 
-Every key is optional. An entry that is wrong refuses the whole document, so a sweep's result lands whole or not
-at all. An added item whose source ref is already on an open item is merged into it.
+A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
+the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already
+holds is merged into that item if it is open, and ignored if it is closed. `readUpTo` defaults to now; a failed
+source keeps the time it last read up to.
 """
 from __future__ import annotations
 
 from datetime import datetime, tzinfo
 
-import days
+import clock
 import items
 from errors import Refusal
-from times import iso
+from items import SourceRef
+from times import iso, parse_moment
 
-KEYS = ("swept", "add", "attach", "close", "off")
-ADD_KEYS = {"kind", "title", "source", "ref", "link", "due", "remind", "start", "end", "url", "text"}
+KEYS = ("swept", "add", "attach", "close", "calendarOff")
+ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS}
+REF_KEYS = {"source", "ref", "link"}
 
 
 def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
@@ -30,46 +36,77 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     unknown = sorted(set(doc) - set(KEYS))
     if unknown:
         raise Refusal(f"a sweep's result has no {', '.join(unknown)}; its parts are {', '.join(KEYS)}")
-    result: dict[str, list[str]] = {"added": [], "merged": [], "attached": [], "closed": [], "skipped": []}
-    _swept(agenda, now, doc.get("swept", {}))
+    result: dict[str, list[str]] = {name: [] for name in
+                                    ("added", "merged", "ignored", "attached", "closed", "skipped")}
+    _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
     for where, entry in _entries(doc, "add", ADD_KEYS):
-        if not entry.get("source") or not entry.get("ref"):
-            raise Refusal(f"{where}: an item a sweep adds needs its source and ref")
-        fields = dict(entry)
-        kind, title = fields.pop("kind", None), fields.pop("title", None)
-        source, ref, link = fields.pop("source"), fields.pop("ref"), fields.pop("link", None)
-        outcome = _at(where, items.add, agenda, now, tz, kind, title, source=source, ref=ref, link=link, **fields)
-        result["merged" if outcome["merged"] else "added"].append(outcome["id"])
-    for where, entry in _entries(doc, "attach", {"id", "source", "ref", "link"}):
-        item = _at(where, items.attach, agenda, now, str(entry.get("id")), entry.get("source"), entry.get("ref"),
-                   entry.get("link"))
-        result["attached"].append(item["id"])
-    for where, entry in _entries(doc, "close", {"source", "ref", "reason"}):
-        if not all(isinstance(entry.get(key), str) and entry[key] for key in ("source", "ref", "reason")):
-            raise Refusal(f"{where}: closing needs a source, a ref and the reason")
-        closed, skipped = items.close_by_source(agenda, now, entry["source"], entry["ref"], entry["reason"])
-        result["closed"] += closed
-        result["skipped"] += skipped
-    off = doc.get("off", [])
-    if not isinstance(off, list):
-        raise Refusal("off is a list of dates")
-    for n, day in enumerate(off):
-        _at(f"off[{n}]", days.set_off, agenda, tz, day, None, False)
+        _located(where, _add, agenda, now, tz, entry, result)
+    for where, entry in _entries(doc, "attach", {"id"} | REF_KEYS):
+        _located(where, _attach, agenda, now, entry, result)
+    for where, entry in _entries(doc, "close", REF_KEYS | {"reason"}):
+        _located(where, _close, agenda, now, entry, result)
+    if "calendarOff" in doc:
+        _located("calendarOff", _calendar_off, agenda, tz, doc["calendarOff"])
     return result
 
 
-def _swept(agenda: dict, now: datetime, swept: object) -> None:
+def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> None:
     if not isinstance(swept, dict):
-        raise Refusal('swept maps each source to {"ok": true} or {"ok": false, "error": "..."}')
+        raise Refusal('it maps each source to {"ok": true} or {"ok": false, "error": "..."}')
     for source, outcome in swept.items():
         if source not in items.SOURCES:
-            raise Refusal(f"swept: unknown source {source!r}")
+            raise Refusal(f"unknown source {source!r}")
         if not isinstance(outcome, dict) or not isinstance(outcome.get("ok"), bool):
-            raise Refusal(f'swept.{source} must be {{"ok": true}} or {{"ok": false, "error": "..."}}')
-        state = {"ok": outcome["ok"], "at": iso(now)}
-        if not outcome["ok"]:
+            raise Refusal(f'{source} must be {{"ok": true}} or {{"ok": false, "error": "..."}}')
+        state = dict(agenda["sources"].get(source, {}), ok=outcome["ok"], checkedAt=iso(now))
+        if outcome["ok"]:
+            state["readUpTo"] = iso(parse_moment(outcome["readUpTo"], tz)) if "readUpTo" in outcome else iso(now)
+            state.pop("error", None)
+        else:
             state["error"] = str(outcome.get("error") or "no reason given")
         agenda["sources"][source] = state
+
+
+def _add(agenda: dict, now: datetime, tz: tzinfo, entry: dict, result: dict) -> None:
+    also = entry.get("also", [])
+    if not isinstance(also, list) or not all(isinstance(a, dict) and set(a) <= REF_KEYS for a in also):
+        raise Refusal("also is a list of {source, ref, link}")
+    refs = (_ref(entry), *(_ref(a) for a in also))
+    times = {key: entry[key] for key in items.SOURCE_FIELDS if key in entry}
+    outcome = items.add(agenda, now, tz, entry.get("kind"), entry.get("title"), refs, **times)
+    if not outcome["merged"]:
+        result["added"].append(outcome["id"])
+    elif items.is_open(items.find(agenda, outcome["id"])):
+        result["merged"].append(outcome["id"])
+    else:
+        result["ignored"].append(outcome["id"])
+
+
+def _attach(agenda: dict, now: datetime, entry: dict, result: dict) -> None:
+    ref, item_id = _ref(entry), str(entry.get("id"))
+    if item_id not in agenda["items"]:
+        result["skipped"].append(item_id)
+        return
+    items.attach(agenda, now, item_id, ref)
+    result["attached"].append(item_id)
+
+
+def _close(agenda: dict, now: datetime, entry: dict, result: dict) -> None:
+    if not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
+        raise Refusal("closing needs the reason")
+    closed, skipped = items.close_by_source(agenda, now, _ref(entry, link_needed=False), entry["reason"].strip())
+    result["closed"] += closed
+    result["skipped"] += skipped
+
+
+def _calendar_off(agenda: dict, tz: tzinfo, span: object) -> None:
+    if not isinstance(span, dict) or set(span) != {"from", "to", "days"} or not isinstance(span["days"], list):
+        raise Refusal('it is {"from": "<date>", "to": "<date>", "days": ["<date>", ...]}')
+    clock.set_calendar_off(agenda, tz, span["from"], span["to"], span["days"])
+
+
+def _ref(entry: dict, link_needed: bool = True) -> SourceRef:
+    return SourceRef.of(entry.get("source"), entry.get("ref"), entry.get("link"), link_needed=link_needed)
 
 
 def _entries(doc: dict, key: str, allowed: set[str]):
@@ -86,8 +123,9 @@ def _entries(doc: dict, key: str, allowed: set[str]):
         yield where, entry
 
 
-def _at(where: str, change, *args, **kwargs):
+def _located(where: str, change, *args):
+    """Runs one part of the result, naming the part in any refusal."""
     try:
-        return change(*args, **kwargs)
+        return change(*args)
     except Refusal as refusal:
         raise Refusal(f"{where}: {refusal}") from None
