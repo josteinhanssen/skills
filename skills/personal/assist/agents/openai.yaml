@@ -1,0 +1,5 @@
+interface:
+  display_name: "Assist"
+  short_description: "A long-running assistant session: agenda, reminders, sweeps of Slack, Linear and Outlook, a morning brief"
+policy:
+  allow_implicit_invocation: true

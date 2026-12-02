@@ -1,11 +1,12 @@
-"""A sweep's result, applied to the agenda in one step.
+"""A sweep's result, applied to the agenda in one step (sweep_input.py makes what a sweep starts from).
 
-The document a sweep agent returns, every part optional:
+The result, every part optional:
 
     {"swept":       {"slack": {"ok": true, "readUpTo": "<when it read up to>"},
                      "mail": {"ok": false, "error": "..."}},
      "add":         [{"kind": "todo", "title": "...", "source": "slack", "ref": "...", "link": "...",
                       "due": "...", "also": [{"source": "linear", "ref": "ATE-1", "link": "..."}]}],
+                    (an added item may also carry "start" and "end", and "remind" or a link's "url" when new)
      "attach":      [{"id": "7", "source": "linear", "ref": "ATE-1", "link": "..."}],
      "close":       [{"source": "slack", "ref": "...", "reason": "you replied in the thread"}],
      "calendarOff": {"from": "2026-12-01", "to": "2027-02-28", "days": ["2026-12-24"]}}
@@ -13,7 +14,7 @@ The document a sweep agent returns, every part optional:
 A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
 the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already
 holds is merged into that item if it is open, and ignored if it is closed. `readUpTo` defaults to now; a failed
-source keeps the time it last read up to.
+source keeps the time it last read up to and counts its failures in a row, which the result's `failed` reports.
 """
 from __future__ import annotations
 
@@ -26,7 +27,8 @@ from items import SourceRef
 from times import iso, parse_moment
 
 KEYS = ("swept", "add", "attach", "close", "calendarOff")
-ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS}
+CREATED_FIELDS = ("remind", "url")  # set only when a sweep adds the item, as for a note the user sent themselves
+ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS, *CREATED_FIELDS}
 REF_KEYS = {"source", "ref", "link"}
 
 
@@ -36,9 +38,8 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     unknown = sorted(set(doc) - set(KEYS))
     if unknown:
         raise Refusal(f"a sweep's result has no {', '.join(unknown)}; its parts are {', '.join(KEYS)}")
-    result: dict[str, list[str]] = {name: [] for name in
-                                    ("added", "merged", "ignored", "attached", "closed", "skipped")}
-    _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
+    result: dict = {name: [] for name in ("added", "merged", "ignored", "attached", "closed", "skipped")}
+    result["failed"] = _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
     for where, entry in _entries(doc, "add", ADD_KEYS):
         _located(where, _add, agenda, now, tz, entry, result)
     for where, entry in _entries(doc, "attach", {"id"} | REF_KEYS):
@@ -50,7 +51,8 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     return result
 
 
-def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> None:
+def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> dict[str, int]:
+    """Records how each source's sweep went, and returns the failed ones with their failures in a row."""
     if not isinstance(swept, dict):
         raise Refusal('it maps each source to {"ok": true} or {"ok": false, "error": "..."}')
     for source, outcome in swept.items():
@@ -61,10 +63,13 @@ def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> None:
         state = dict(agenda["sources"].get(source, {}), ok=outcome["ok"], checkedAt=iso(now))
         if outcome["ok"]:
             state["readUpTo"] = iso(parse_moment(outcome["readUpTo"], tz)) if "readUpTo" in outcome else iso(now)
+            state["failures"] = 0
             state.pop("error", None)
         else:
             state["error"] = str(outcome.get("error") or "no reason given")
+            state["failures"] = state.get("failures", 0) + 1
         agenda["sources"][source] = state
+    return {source: agenda["sources"][source]["failures"] for source in swept if not swept[source]["ok"]}
 
 
 def _add(agenda: dict, now: datetime, tz: tzinfo, entry: dict, result: dict) -> None:
@@ -72,8 +77,8 @@ def _add(agenda: dict, now: datetime, tz: tzinfo, entry: dict, result: dict) -> 
     if not isinstance(also, list) or not all(isinstance(a, dict) and set(a) <= REF_KEYS for a in also):
         raise Refusal("also is a list of {source, ref, link}")
     refs = (_ref(entry), *(_ref(a) for a in also))
-    times = {key: entry[key] for key in items.SOURCE_FIELDS if key in entry}
-    outcome = items.add(agenda, now, tz, entry.get("kind"), entry.get("title"), refs, **times)
+    fields = {key: entry[key] for key in (*items.SOURCE_FIELDS, *CREATED_FIELDS) if key in entry}
+    outcome = items.add(agenda, now, tz, entry.get("kind"), entry.get("title"), refs, **fields)
     if not outcome["merged"]:
         result["added"].append(outcome["id"])
     elif items.is_open(items.find(agenda, outcome["id"])):

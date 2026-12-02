@@ -36,6 +36,17 @@ def clock(agenda: dict, now: datetime, settings: Settings, working: WorkingDays)
             "briefDue": brief_due, "briefSince": iso(since)}
 
 
+def working_now(now: datetime, settings: Settings, working: WorkingDays) -> bool:
+    return working.is_working(now.date()) and settings.start <= now.time() < settings.end
+
+
+def next_morning(now: datetime, settings: Settings, working: WorkingDays) -> datetime:
+    """When working hours next start."""
+    today = now.date()
+    day = today if working.is_working(today) and now.time() < settings.start else working.add(today, 1)
+    return datetime.combine(day, settings.start, tzinfo=settings.timezone)
+
+
 def briefed(agenda: dict, now: datetime) -> dict:
     agenda["briefedOn"] = iso(now.date())
     return {"briefedOn": agenda["briefedOn"]}

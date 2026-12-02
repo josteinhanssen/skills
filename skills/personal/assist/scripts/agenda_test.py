@@ -1,83 +1,18 @@
 #!/usr/bin/env python3
-"""Tests for agenda.py, the assistant's agenda: python3 agenda_test.py
-
-Each test gets its own state directory, config file and session directory, and sets the clock through ASSIST_NOW.
-"Today" is Wednesday 2026-12-02 in Oslo unless a test says otherwise.
-"""
+"""Tests for agenda.py, the assistant's agenda: python3 agenda_test.py (testbase.py says how each test runs)."""
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
-AGENDA = Path(__file__).resolve().parent / "agenda.py"
-TODAY = "2026-12-02T09:00:00+01:00"
-DEAD_PID = 99_999_999  # above Linux's highest pid_max, so never a live process
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from testbase import DEAD_PID, LINK, AgendaTestCase, at  # noqa: E402
+
 SECTIONS = ["overdue", "today", "sessions", "asks", "waiting", "headsUps", "upcoming"]
-LINK = "https://example.slack.com/archives/C1/p1"
-
-
-def at(clock: str, day: str = "2026-12-02", offset: str = "+01:00") -> str:
-    return f"{day}T{clock}:00{offset}"
-
-
-class AgendaTestCase(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.sessions = root / "sessions"
-        self.sessions.mkdir()
-        self.config = root / "config.json"
-        self.env = dict(os.environ, ASSIST_STATE_DIR=str(root / "state"), ASSIST_CONFIG=str(self.config),
-                        ASSIST_SESSIONS_DIR=str(self.sessions), CLAUDE_CODE_SESSION_ID="assistant-1")
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def run_agenda(self, *args: str, now: str = TODAY, session: str | None = None,
-                   stdin: str | None = None) -> subprocess.CompletedProcess:
-        env = dict(self.env, ASSIST_NOW=now)
-        if session:
-            env["CLAUDE_CODE_SESSION_ID"] = session
-        return subprocess.run([sys.executable, str(AGENDA), *args], env=env, input=stdin,
-                              capture_output=True, text=True, timeout=30)
-
-    def ok(self, *args: str, **kw):
-        result = self.run_agenda(*args, **kw)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
-
-    def refused(self, *args: str, **kw) -> str:
-        result = self.run_agenda(*args, **kw)
-        self.assertEqual(result.returncode, 2, f"expected a refusal, got {result.returncode}: {result.stdout}")
-        self.assertTrue(result.stderr.strip(), "a refusal says why")
-        self.assertNotIn("Traceback", result.stderr)
-        return result.stderr
-
-    def add(self, *args: str, **kw) -> str:
-        return self.ok("add", *args, **kw)["id"]
-
-    def from_slack(self, kind: str, title: str, ref: str, **kw) -> str:
-        return self.add(kind, title, "--source", "slack", "--ref", ref, "--link", LINK, **kw)
-
-    def apply(self, doc: dict, **kw) -> dict:
-        return self.ok("apply", "-", stdin=json.dumps(doc), **kw)
-
-    def section(self, name: str, now: str = TODAY) -> list[str]:
-        view = self.ok("view", now=now)
-        return [item["title"] for item in next(s for s in view["sections"] if s["name"] == name)["items"]]
-
-    def item(self, item_id: str, now: str = TODAY) -> dict:
-        view = self.ok("view", now=now)
-        every = [i for s in view["sections"] for i in s["items"]] + view["notes"] + view["links"] + view["snoozed"]
-        return next(i for i in every if i["id"] == item_id)
-
-    def session_file(self, session: str, pid: int) -> None:
-        (self.sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": session, "status": "idle"}))
 
 
 class Adding(AgendaTestCase):
@@ -231,6 +166,14 @@ class Sweeps(AgendaTestCase):
         slack = self.ok("view")["sources"]["slack"]
         self.assertEqual((slack["ok"], slack["readUpTo"], slack["checkedAt"]), (False, at("08:55"), at("09:15")))
 
+    def test_a_source_counts_its_failures_in_a_row(self):
+        failed = [self.apply({"swept": {"slack": {"ok": False, "error": "rate limited"}, "linear": {"ok": True}}},
+                             now=at(minute))["failed"] for minute in ("09:00", "09:15")]
+        self.assertEqual(failed, [{"slack": 1}, {"slack": 2}])
+        self.assertEqual(self.ok("view")["sources"]["slack"]["failures"], 2)
+        self.apply({"swept": {"slack": {"ok": True}}}, now=at("09:30"))
+        self.assertEqual(self.ok("view")["sources"]["slack"]["failures"], 0)
+
     def test_a_sweep_moves_an_event_it_added(self):
         meeting = {"kind": "event", "title": "Design review", "source": "calendar", "ref": "evt-1", "link": LINK,
                    "start": "2026-12-02T10:00", "end": "2026-12-02T11:00"}
@@ -239,6 +182,17 @@ class Sweeps(AgendaTestCase):
         self.assertEqual(result["merged"], [added])
         self.assertEqual(self.item(added)["start"], at("14:00"))
         self.assertIn("start", self.ok("view")["log"][0]["what"])
+
+    def test_a_note_to_self_keeps_its_reminder_and_url(self):
+        jot = {"kind": "todo", "title": "Call Kari", "source": "slack", "ref": "D01/5.0", "link": LINK,
+               "remind": "2026-12-02T10:00"}
+        saved = {"kind": "link", "title": "Atex docs", "source": "slack", "ref": "D01/6.0", "link": LINK,
+                 "url": "https://atex.example/docs"}
+        todo, link = self.apply({"add": [jot, saved]})["added"]
+        self.ok("edit", todo, "--remind", at("11:00"))
+        self.apply({"add": [jot]})
+        self.assertEqual(self.item(todo)["remind"], at("11:00"))
+        self.assertEqual(self.item(link)["url"], "https://atex.example/docs")
 
     def test_one_new_ask_seen_in_two_sources(self):
         result = self.apply({"add": [{"kind": "todo", "title": "Reply about the deploy", "source": "slack",
@@ -444,6 +398,32 @@ class Config(AgendaTestCase):
     def test_a_country_without_rules_is_refused(self):
         self.config.write_text(json.dumps({"holidays": {"country": "SE"}}))
         self.assertIn("ics", self.refused("clock"))
+
+    def test_the_brief_comes_in_working_hours(self):
+        self.configure(brief="07:00")
+        self.assertIn("brief", self.refused("view"))
+        self.configure(brief="18:00")
+        self.assertIn("brief", self.refused("view"))
+
+    def test_the_sweep_period_divides_the_hour(self):
+        self.configure(sweepMinutes=25)
+        self.assertIn("sweepMinutes", self.refused("view"))
+        self.configure(sweepMinutes=20)
+        self.assertEqual(self.ok("config")["settings"]["sweepMinutes"], 20)
+
+    def test_sources_are_the_ones_sweeps_read(self):
+        self.assertEqual(self.ok("config")["settings"]["sources"], ["slack", "linear", "mail", "calendar"])
+        for sources in (["slack", "teams"], ["session"], ["slack", "slack"]):
+            self.configure(sources=sources)
+            self.assertIn("sources", self.refused("view"))
+        self.configure(sources=["slack", "linear"])
+        self.assertEqual(self.ok("config")["settings"]["sources"], ["slack", "linear"])
+
+    def test_the_users_slack_ids(self):
+        self.configure(slack={"userId": "U01", "selfDm": "D01"})
+        self.assertEqual(self.ok("config")["settings"]["slack"], {"userId": "U01", "selfDm": "D01"})
+        self.configure(slack={"user": "U01"})
+        self.assertIn("slack", self.refused("view"))
 
     def test_settings_change_the_clock(self):
         self.config.write_text(json.dumps({"timezone": "Europe/London", "hours": {"start": "09:00", "end": "17:30"},

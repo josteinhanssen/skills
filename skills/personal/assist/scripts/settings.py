@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from errors import Refusal
+from items import AGENT_SOURCES, agent_sources
 from workdays import COUNTRIES
 
 DEFAULTS: dict = {
@@ -23,18 +24,26 @@ DEFAULTS: dict = {
     "sweepMinutes": 15,
     "dailyCapPercent": 3,
     "holidays": {"country": "NO"},
+    "sources": list(AGENT_SOURCES),
+    "slack": {},
 }
+SWEEP_MINUTES = (5, 6, 10, 12, 15, 20, 30, 60)  # the heartbeat runs on the clock, so a period divides the hour
+SLACK_KEYS = {"userId", "selfDm"}
 CLOCK_TIME = re.compile(r"^\d{2}:\d{2}$")
 
 
 @dataclass(frozen=True)
 class Settings:
-    """The settings the agenda acts on. The sweep interval and the daily cap are checked here and read by the
-    playbook from `agenda.py config`."""
+    """The settings the agenda acts on. `effective` is the whole file over the defaults, as `agenda.py config`
+    shows it."""
     timezone: ZoneInfo
     start: time
     end: time
     brief: time
+    sweep_minutes: int
+    cap_percent: float
+    sources: tuple[str, ...]
+    slack: dict[str, str]  # the user's member id and self-DM channel, as /assist setup finds them
     country: str | None
     ics: str | None
     effective: dict
@@ -78,13 +87,28 @@ def _parse(effective: dict) -> Settings:
     if start >= end:
         raise Refusal("hours.start must come before hours.end")
     sweep = effective["sweepMinutes"]
-    if isinstance(sweep, bool) or not isinstance(sweep, int) or not 5 <= sweep <= 120:
-        raise Refusal("sweepMinutes must be a whole number from 5 to 120")
+    if isinstance(sweep, bool) or not isinstance(sweep, int) or sweep not in SWEEP_MINUTES:
+        raise Refusal(f"sweepMinutes must divide the hour: {', '.join(map(str, SWEEP_MINUTES))}")
     cap = effective["dailyCapPercent"]
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 100:
         raise Refusal("dailyCapPercent must be a number above 0 and at most 100")
+    brief = _clock("brief", effective["brief"])
+    if not start <= brief < end:
+        raise Refusal("brief must be inside working hours, since sweeps run only then")
     country, ics = _holidays(effective["holidays"])
-    return Settings(timezone, start, end, _clock("brief", effective["brief"]), country, ics, effective)
+    try:
+        sources = agent_sources(effective["sources"])
+    except Refusal as refusal:
+        raise Refusal(f"sources: {refusal}") from None
+    return Settings(timezone, start, end, brief, sweep, cap, sources, _slack(effective["slack"]), country, ics,
+                    effective)
+
+
+def _slack(value: object) -> dict[str, str]:
+    if (not isinstance(value, dict) or set(value) - SLACK_KEYS
+            or not all(isinstance(v, str) and v.strip() for v in value.values())):
+        raise Refusal('slack holds the user\'s ids, as /assist setup finds them: {"userId": "U…", "selfDm": "D…"}')
+    return dict(value)
 
 
 def _clock(name: str, value: object) -> time:

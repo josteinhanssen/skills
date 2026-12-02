@@ -27,7 +27,8 @@ def state_dir() -> Path:
 
 def empty() -> dict:
     return {"version": VERSION, "nextId": 1, "items": {}, "log": [], "owner": None, "sources": {},
-            "daysOff": [], "calendarOff": [], "watch": [], "briefedOn": None}
+            "daysOff": [], "calendarOff": [], "watch": [], "briefedOn": None, "prunedOn": None,
+            "heartbeat": {}, "wakes": {}, "usage": {}}
 
 
 @contextmanager
