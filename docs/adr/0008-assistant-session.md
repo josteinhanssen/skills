@@ -1,0 +1,40 @@
+---
+status: accepted
+---
+
+# An assistant session keeps the user's agenda in a file on the devbox and reads its sources in fresh sweeps
+
+The `assist` skill turns a long-running session on the devbox into an **assistant session**. It keeps the user's **agenda**: to-dos, events, waiting-ons, heads-ups, notes and links, with reminders set on to-dos and events. It fills the agenda from what the user tells it and from its **sources**: every Slack channel, Linear, Outlook mail and calendar, and the user's other Claude sessions on the devbox. It shows the agenda in mods, gives a morning brief each working day, and pushes only reminders and what can't wait. The words are defined in the assistant's [glossary](../../skills/personal/CONTEXT.md).
+
+## Why
+
+- The user works across Slack, Linear, Outlook and several Claude sessions at once, goal sessions among them that wait on the user for days, and wants one place that says what to do now.
+- Pursue already worked out how a session stays alive for weeks: a Stop hook, a heartbeat that renews itself, and state in a file that a mod reads. The assistant reuses that pattern instead of a hosted service.
+
+## Decisions
+
+- **The agenda is a file.** `~/.local/state/assist/agenda.json` is owned by `agenda.py`. The session, the sweeps' results and the mod's presses all change it through that script, under a lock. One assistant session runs at a time, and a new one takes the agenda over from the file, so losing a session loses nothing.
+- **Sweeps are fresh agents.** Every 15 minutes in working hours a small agent reads what is new in each source since the last sweep, Haiku to filter and Sonnet to judge what touches the user's current work, and returns items that `agenda.py apply` applies in one step. The session's context holds the conversation, not the sources, and it runs on Sonnet. Deliver v2 showed that cost is context size times calls.
+- **Read and draft.** The assistant reads its sources and drafts Slack replies. It sends nothing in the user's name unless the user asks for that one action. It never answers another session for the user: a message it sends arrives labelled as its own, and pursue takes rulings and merge authority only from the user. An item for a session that waits links to it.
+- **Mods, not an artifact.** A pane beside the assistant session shows the agenda. A band in every devbox session, from a mod loaded at user level, shows counts, the next event, and whether the assistant is down. `/jot` adds an item from any session. Simple presses (done, snooze, dismiss) write through `agenda.py` with no model turn; presses that need judgment go to the session as the user's words.
+- **An item keeps a line, not the message.** An item from a source holds a one-line summary and a link. Items the user entered never close by themselves; items from a source close when the source shows them done. Closed items and expired heads-ups are deleted after 30 days.
+- **Budget.** At most 3% of the weekly limit per working day; past it, sweeps drop to once an hour. Outside working days nothing runs but reminders and the sweep before the morning brief.
+- **Working days are configurable.** A config file holds the holiday calendar. Norway's rules are built in and the default; other users give an ICS file or URL. Days off come from the user's own marks and from out-of-office days in their calendar. The scripts use only the standard library.
+
+## Considered options
+
+- **An artifact with a live database as the agenda.** Pinned on claude.ai, it would show and edit on every device. Rejected for now: the session isn't told of edits made on the page, so it would see them only a sweep later, and a script with tests is easier to trust than a remote store. A read-only copy for the phone can come later.
+- **One session that reads its sources itself.** Its context would fill within a day or two, compaction would drop items, and each turn would cost more.
+- **Scheduled tasks that start a fresh session per sweep.** The user wants one session to talk to, and desktop scheduled tasks run on the Mac and can't be created from a devbox session.
+- **Passing the user's answers on to goal sessions.** Pursue would have to accept answers it didn't get from the user, which weakens the guard [0005](0005-goal-sessions.md) puts on rulings and merge authority.
+- **A Slack copy of each reminder**, as a scheduled message to the user. Slack would deliver it whatever happens to the devbox, but every reminder would arrive twice.
+- **The `holidays` package.** It covers about 150 countries, but it would be the repository's first dependency outside the standard library.
+- **An outside watchdog** that restarts a dead assistant session. Deferred, as in 0005; the band says when the assistant is down.
+
+## Consequences
+
+- The Microsoft 365 connector only searches mail and calendar, so an email draft is text in the session for the user to paste. Connecting it may need the organization's admin.
+- A session on the devbox sees only the devbox's sessions. Whether one waits for the user comes from the CLI's per-process files in `~/.claude/sessions/`, which outlive their processes, so the assistant checks that the process is alive. Goal sessions are found through the workspace list pursue keeps in `~/.cache/deliver/slots/goal-workspaces`.
+- Reminders fire from one-shot session crons, which die with the session. A reminder that fell due while the session was down fires when it comes back, marked late.
+- A push reaches the phone only with Remote Control on, so the assistant turns it on for its own session.
+- The skill is built in three stages: the agenda script, the playbook, then the mod after a prototype of the pane. The first week of use measures what a sweep costs, and the cap is set again from that.
