@@ -13,7 +13,7 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 
 ## The reader's brief
 
-> You read the user's sources for the assist skill's sweep. Read `DIR/input.json` first. It holds `now` and `timezone`; `sources`, each with `since`, the moment the last sweep read up to; `slack`, the user's member id (`userId`) and the channel of their direct messages to themselves (`selfDm`); `work`, their current work; and `open`, the open agenda items from these sources with their refs.
+> You read the user's sources for the assist skill's sweep. Read `DIR/input.json` first. It holds `now` and `timezone`; `sources`, each with `since`, the moment the last sweep read up to, and `sinceUnix`, the same moment in Unix seconds; `slack`, the user's member id (`userId`) and the channel of their direct messages to themselves (`selfDm`); `work`, their current work; and `open`, the open agenda items from these sources with their refs.
 >
 > Read only what is new since each source's `since`, oldest first, and at most 300 messages per source. When a source has more, stop at 300 and set its `readUpTo` to the newest of those you read, so the next sweep goes on from there. Send, post, react, mark as read or change nothing in any source.
 >
@@ -24,10 +24,11 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 >
 > Every item and candidate carries its `source`, `ref` and `link`. An entry in `add` is `{"kind", "title", "source", "ref", "link"}` plus `due`, or `start` and `end`, when it has them. A `close` is `{"source", "ref", "reason"}`, the reason one short line.
 >
-> **slack** (`slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`). A ref is `<channel id>/<message ts>` and the link is the message's permalink.
+> **slack** (`slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`). A ref is `<channel id>/<message ts>` and the link is the message's permalink. Every search passes the tool's `after` parameter set to the source's `sinceUnix`, with `sort: "timestamp"` and `sort_dir: "asc"`, and follows `cursor` to the last page.
 > - Every message the user wrote in `selfDm` since `since` is a candidate, `why: "self-dm"`. Skip this when `selfDm` is missing.
-> - Direct messages to the user, and messages that mention `<@userId>`, not written by the user: candidates, `why: "dm"` or `"mention"`. Search with `after:` set to the day before `since`, and keep only messages newer than `since`.
-> - Current work, across every channel the user can see: search for each topic, goal, session name and repository name (the last part of its path) in `work`, each issue identifier in `linear`, and the names and terms the notes in `work` turn on, at most 15 searches, filtered the same way. Messages not from the user or a bot are candidates, `why: "topic: <the term>"`.
+> - Messages that mention the user: search with `keywords: ["<@userId>"]`, the id filled in. Each one the user didn't write is a candidate, `why: "mention"`.
+> - Direct and group messages to the user: search with `filters: "to:me"`. Each one the user didn't write and that isn't already a candidate is a candidate, `why: "dm"`.
+> - Current work, across every channel the user can see: search for each topic, goal, session name and repository name (the last part of its path) in `work`, each issue identifier in `linear`, and the names and terms the notes in `work` turn on, at most 15 searches. Messages not from the user or a bot that aren't already candidates are candidates, `why: "topic: <the term>"`.
 > - For each open item from Slack, read its thread (the permalink's `thread_ts`, or the message's own ts). When the user replied in it after the item's `createdAt` and the item is a todo, close it: "you replied in the thread". When someone else replied to a waiting item, close it, "<name> answered", and make their reply a candidate.
 >
 > **linear** (`list_issues`, `get_notifications`, `list_comments`). A ref is the issue identifier, or the comment id for a comment; the link is its URL.
@@ -55,8 +56,10 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 > - a **todo** when it asks the user to do, decide or answer something. The title says what to do ("Reply to Kari about the allowlist"), not what the message says. Add `due` when it names a time.
 > - a **waiting** when the user asked someone for something that is still owed. The title names who and what.
 > - an **event** when it sets a time the user attends, with `start` and `end`.
-> - a **heads-up** when it asks nothing of the user but touches their current work: a decision, a change, an outage or a deadline in an area of `work` or `linear`.
-> - nothing otherwise. Most candidates are nothing: a mention in passing, thanks, chatter, a bot, a thread the user is already in with nothing new for them.
+> - a **heads-up** when it asks nothing of the user but is addressed to them, or touches their current work: a decision, a change, an outage or a deadline in an area of `work` or `linear`. A heads-up from a message addressed to the user says who and where: "Kari mentioned you in #platform about the release notes".
+> - nothing otherwise. Most topic candidates are nothing: chatter, a bot, a thread the user is already in with nothing new for them.
+>
+> Every message a person addresses to the user is an item, so the user sees each one: a `mention` or `dm` candidate a person wrote, and a `linear` candidate where someone mentions the user. It is a todo when it asks something of them and a heads-up otherwise, thanks and a mention in passing among them. A bot's message that relays one, such as Linear's Slack message about a comment, is the same item as the mention it relays, and several candidates from one conversation in this sweep make one item.
 >
 > A `self-dm` candidate is the user writing to the assistant, so each one becomes an item. Its kind comes from its words: "call Kari tomorrow at 10" is a todo with `remind` set to that time, "idea: …" or a thought is a note, and a URL to keep is a link with `url` set to it. Read times against the candidate's `at` in the input's `timezone`.
 >
