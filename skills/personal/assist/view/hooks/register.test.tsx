@@ -56,6 +56,8 @@ type Seen = {
   asUser: (true | undefined)[]
   sent: { to: string; text: string }[]
   opened: string[]
+  /** The connector calls the card's Context made. */
+  mcp: { server: string; tool: string; args: Record<string, unknown> }[]
   clock: MockClock
 }
 
@@ -73,6 +75,10 @@ type Setup = {
   isMissing?: boolean
   /** The assistant session doesn't take a message. */
   isDeaf?: boolean
+  /** What each connector tool answers, by its name; a tool not here answers an error, as a connector not here does. */
+  mcp?: Record<string, string>
+  /** The connectors aren't dialed yet, as just after a session starts: a call fails until one connects. */
+  isCold?: boolean
 }
 
 /** Stands in for the engine: agenda.py answers `view` with the fixture, a change with `{}`, and `add` with id 22. */
@@ -83,6 +89,7 @@ function engine(on: On, setup: Setup = {}): Seen {
     asUser: [],
     sent: [],
     opened: [],
+    mcp: [],
     clock: mock.clock(on, { now: Date.parse(VIEW.now) }),
   }
   const reply = (stdout: string, exitCode = 0, stderr = '') => ({
@@ -116,6 +123,17 @@ function engine(on: On, setup: Setup = {}): Seen {
     seen.prompts.push(e.text)
     seen.asUser.push(e.origin.kind === 'plugin' ? e.origin.asUser : undefined)
     return { text: e.text }
+  })
+  let isCold = setup.isCold
+  on('mcp.connect', (_, e) => {
+    isCold = false
+    return { value: { isConnected: true, server: e.server } }
+  })
+  on('mcp.call', (_, e) => {
+    if (isCold) throw new Error(`no connected MCP tool "${e.tool}" on a server named "${e.server}"`)
+    seen.mcp.push({ server: e.server, tool: e.tool, args: e.args })
+    const answer = setup.mcp?.[e.tool]
+    return { value: { content: [{ type: 'text', text: answer ?? `${e.server} is not connected` }], isError: answer === undefined } }
   })
   on('session.send', (_, e) => {
     seen.sent.push({ to: String(e.to), text: e.text })
@@ -172,6 +190,95 @@ test('a row\'s buttons show on hover where there is a pointer; elsewhere its ›
   expect(changes(seen)).toEqual([['done', '12'], ['done', '12']])
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ key: 'row-done-12' })).toBeDefined()
+  await ui.unmount()
+})
+
+// --- context and sources --------------------------------------------------------------------------------------------
+
+const ISSUE = JSON.stringify({
+  id: 'OPS-142',
+  status: 'In Progress',
+  assignee: 'Kari Nordmann',
+  description: 'Orders from <issue id="u1" label="OPS-140" href="https://linear.example/OPS-140" /> fail in test.',
+})
+const COMMENTS = JSON.stringify({
+  comments: [
+    { body: 'Ready for you to try.', createdAt: '2026-12-02T09:10:00.000Z', author: { name: 'Ola Hansen' } },
+    { body: 'Moved to test.', createdAt: '2026-12-02T08:30:00.000Z', author: { name: 'Kari Nordmann' } },
+  ],
+})
+
+test('Context reads the Linear issue into the card, with no agenda change or model turn, and hides again', async ($, on) => {
+  const seen = engine(on, { mcp: { get_issue: ISSUE, list_comments: COMMENTS } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'show-12' })
+  await ui.press({ key: 'card-context' })
+  expect(seen.mcp.map(call => [call.server, call.tool, call.args.id ?? call.args.issueId])).toEqual([
+    ['claude.ai Linear', 'get_issue', 'OPS-142'],
+    ['claude.ai Linear', 'list_comments', 'OPS-142'],
+  ])
+  const shown = await ui.find({ type: 'Markdown' })
+  const text = String((shown?.props as { text?: string } | undefined)?.text)
+  expect(text).toContain('**In Progress** · assigned to Kari Nordmann')
+  expect(text).toContain('Orders from [OPS-140](https://linear.example/OPS-140) fail in test.')
+  expect(text.indexOf('Moved to test.')).toBeLessThan(text.indexOf('Ready for you to try.'))
+  expect(text).toContain('> **Ola Hansen**, 10:10: Ready for you to try.')
+  expect(await ui.find({ type: 'Text', text: /From Linear, read 10:40/ })).toBeDefined()
+  expect(changes(seen)).toEqual([])
+  expect(seen.prompts).toEqual([])
+
+  await ui.press({ key: 'card-context' })
+  expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+  expect(seen.mcp).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('Context reads a Slack thread, its people by name', async ($, on) => {
+  const thread = 'THREAD: [Kari <kari@example.com>]\n> <@U1|Ola> can the allowlist go in today?\n\nNo thread messsages\n'
+  const seen = engine(on, { mcp: { slack_read_thread: JSON.stringify({ messages: thread }) } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'show-11' })
+  await ui.press({ key: 'card-context' })
+  expect(seen.mcp.map(call => [call.server, call.args.channel_id, call.args.message_ts])).toEqual([
+    ['claude.ai Slack', 'C01', '1.1'],
+  ])
+  const shown = await ui.find({ type: 'Markdown' })
+  expect((shown?.props as { text?: string } | undefined)?.text).toBe('**Kari**\n> @Ola can the allowlist go in today?')
+  await ui.unmount()
+})
+
+test('Context connects a connector the session hasn\'t dialed yet', async ($, on) => {
+  const seen = engine(on, { isCold: true, mcp: { get_issue: ISSUE, list_comments: COMMENTS } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'show-12' })
+  await ui.press({ key: 'card-context' })
+  expect(seen.mcp.map(call => call.tool)).toEqual(['get_issue', 'list_comments'])
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Context says why when the connector can\'t be read here, and isn\'t offered without a source to read', async ($, on) => {
+  engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'card-context' })).toBeUndefined()
+  await ui.press({ key: 'show-12' })
+  await ui.press({ key: 'card-context' })
+  expect(await ui.find({ type: 'Text', text: 'Linear couldn\'t be read here: claude.ai Linear is not connected' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a row\'s source opens the item there', async ($, on) => {
+  engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  const linear = await ui.find({ key: 'row-12' })
+  expect(JSON.stringify(linear?.children)).toContain('{"type":"Link","props":{"href":"https://linear.example/OPS-142","label":"Linear"}')
+  const session = await ui.find({ key: 'row-14' })
+  expect(JSON.stringify(session?.children)).not.toContain('"Link"')
   await ui.unmount()
 })
 

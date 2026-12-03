@@ -117,6 +117,14 @@ export function momentWords(when: string, today: string): string {
   return [dayWords(when, today), timeOf(when)].filter(Boolean).join(' ')
 }
 
+/** A moment, written in UTC or any offset, as wall-clock time at the offset `like` has. */
+export function atOffset(moment: string, like: string): string {
+  const offset = /([+-])(\d\d):(\d\d)$/.exec(like)
+  const minutes = offset ? (offset[1] === '-' ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3])) : 0
+  const wall = new Date(Date.parse(moment) + minutes * 60_000).toISOString().slice(0, 19)
+  return `${wall}${offset ? offset[0] : 'Z'}`
+}
+
 export function minutesBetween(from: string, to: string): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / 60_000)
 }
@@ -207,6 +215,11 @@ function sourceOf(item: Item): string {
 
 export function sourceName(item: Item): string {
   return sourceLabel(sourceOf(item))
+}
+
+/** Where a link item points, or the item at its source. */
+export function hrefOf(item: Item): string | undefined {
+  return item.kind === 'link' ? item.url : item.sources.find(ref => ref.link)?.link
 }
 
 export function placed(view: View, where: Where): Placed[] {
@@ -308,7 +321,7 @@ export function actionsFor(placedItem: Placed, inAssistant: boolean): Action[] {
     actions.push({ type: 'ask', key: 'nudge', label: 'Draft nudge', hotkey: 'r',
       words: `Draft a nudge for item ${item.id}, "${item.title}".` })
   }
-  const href = item.kind === 'link' ? item.url : item.sources[0]?.link
+  const href = hrefOf(item)
   if (href) {
     actions.push({ type: 'open', key: 'open', label: item.kind === 'link' ? 'Open' : `Open in ${sourceName(item)}`, href })
   }

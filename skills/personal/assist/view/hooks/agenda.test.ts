@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Item } from '../types'
-import { countdown, itemWhen, nextWords, snoozes } from './agenda'
+import { atOffset, countdown, itemWhen, nextWords, snoozes } from './agenda'
+import { contextText, readingOf } from './context'
 import { readJot } from './jot'
 import { VIEW } from './view.fixture'
 
@@ -70,4 +71,19 @@ test('a jot\'s kind comes from its prefix or a lone URL', async () => {
     url: 'https://example.com/docs',
   })
   expect(readJot('')).toBeNull()
+})
+
+test('a moment in UTC reads at the agenda\'s offset', async () => {
+  expect(atOffset('2026-12-03T07:27:38.562Z', '2026-12-03T10:40:00+01:00')).toBe('2026-12-03T08:27:38+01:00')
+  expect(atOffset('2026-12-31T23:30:00Z', '2027-01-01T00:10:00+01:00')).toBe('2027-01-01T00:30:00+01:00')
+})
+
+test('Context reads only an issue identifier or a Slack message, and keeps what it can\'t parse', async () => {
+  const item = VIEW.sections[0]!.items[0]!
+  expect(readingOf({ ...item, sources: [{ source: 'linear', ref: 'not an issue' }] })).toBeNull()
+  expect(readingOf({ ...item, sources: [{ source: 'slack', ref: 'C01' }] })).toBeNull()
+  expect(readingOf({ ...item, sources: [{ source: 'goal', ref: 'orion-ready/Q2' }] })).toBeNull()
+  expect(contextText('linear', ['Issue OPS-1 not found'], '2026-12-02T10:40:00+01:00')).toBe('Issue OPS-1 not found')
+  expect(contextText('linear', [JSON.stringify({ status: 'Todo', assignee: null })], '')).toBe('**Todo** · unassigned\n\n_No description._')
+  expect(contextText('slack', ['THREAD: [Ola <o@example.com>]\n> <https://example.com/doc|the doc>'], '')).toBe('**Ola**\n> [the doc](https://example.com/doc)')
 })

@@ -5,13 +5,24 @@
 // Done, dismiss, delete, snooze, wake and undo run agenda.py, with no model turn. A draft goes to the assistant session
 // as the user's words. A press never sets a reminder: a jotted to-do or waiting-on is marked for the assistant's next
 // beat to read for a time, and the view wakes the assistant so that beat comes now. It wakes it too when waking an item
-// or undoing a close leaves a reminder to give.
+// or undoing a close leaves a reminder to give. The card's Context reads the item's source through this session's
+// connectors and draws it in the pane only.
 
 import { atom, read, update } from 'claude-code'
-import type { CommandRunResult, EngineInterface, Register } from 'claude-code'
+import type { CommandRunResult, EngineInterface, McpToolResult, Register } from 'claude-code'
 
-import type { Outcome, View } from '../types'
-import { type AgendaArgs, type Change, countsLine, everything, holdsAgenda, mayOweReminder, todayOf } from './agenda'
+import type { Item, ItemContext, Outcome, View } from '../types'
+import {
+  type AgendaArgs,
+  type Change,
+  countsLine,
+  everything,
+  holdsAgenda,
+  mayOweReminder,
+  sourceLabel,
+  todayOf,
+} from './agenda'
+import { type Call, contextText, readingOf } from './context'
 import { type Presses, drawBand, drawPane, drawUnread, drawWidget } from './draw'
 import { jotArgs, mayHoldTime, readJot } from './jot'
 
@@ -21,6 +32,8 @@ const POLL_MS = 30_000
 /** Before any session has claimed the agenda there is little to show, so it is read less often. */
 const IDLE_POLL_MS = 300_000
 const REASON_CHARS = 300
+/** How long a connector has to answer the card's Context. */
+const CONTEXT_MS = 20_000
 /** How long a press is remembered, so a double click runs it once. */
 const PRESS_SETTLE_MS = 2_000
 
@@ -29,6 +42,7 @@ const error = atom({ plugin: 'assist-view', key: 'error' } as const, null)
 const shown = atom({ plugin: 'assist-view', key: 'shown' } as const, null)
 const outcome = atom({ plugin: 'assist-view', key: 'outcome' } as const, null, { shape: 'outcome-1' })
 const openedFor = atom({ plugin: 'assist-view', key: 'openedFor' } as const, null)
+const context = atom({ plugin: 'assist-view', key: 'context' } as const, null, { shape: 'context-1' })
 
 type Engine = EngineInterface
 type AgendaResult = { ok: true; out: unknown } | { ok: false; reason: string }
@@ -218,6 +232,62 @@ function ask($: Engine, words: string): Promise<void> {
   })
 }
 
+// --- context -----------------------------------------------------------------------------------------------------------
+
+/** Calls a connector's tool. One the session hasn't dialed yet, as just after it starts, is connected and called
+ *  once more. */
+async function callConnector($: Engine, call: Call): Promise<McpToolResult> {
+  try {
+    return await $.mcp.call(call.server, call.tool, call.args)
+  } catch {
+    const joined = await $.mcp.connect(call.server)
+    if (!joined.isConnected) {
+      throw new Error(`${call.server} isn't connected in this session`)
+    }
+    return $.mcp.call(joined.server, call.tool, call.args)
+  }
+}
+
+/** Reads the item's source through this session's connector into the card, or hides what the card shows of it. What
+ *  is read stays in the pane: never in the agenda, never sent to the model. */
+async function readContext($: Engine, item: Item): Promise<void> {
+  const shownNow = await read($, context)
+  if (shownNow?.id === item.id) {
+    if (shownNow.state !== 'reading') {
+      await update($, context, () => null)
+    }
+    return
+  }
+  const reading = readingOf(item)
+  if (!reading) {
+    return
+  }
+  const { source } = reading
+  await update($, context, (): ItemContext => ({ id: item.id, state: 'reading', source }))
+  let found: ItemContext
+  try {
+    const answers: string[] = []
+    for (const call of reading.calls) {
+      const answer = await Promise.race([
+        callConnector($, call),
+        $.clock.sleep(CONTEXT_MS).then(() => Promise.reject(new Error(`no answer in ${CONTEXT_MS / 1000} s`))),
+      ])
+      const text = answer.content.flatMap(block => (block.type === 'text' && block.text ? [block.text] : [])).join('\n')
+      if (answer.isError) {
+        throw new Error(text || `${call.tool} failed`)
+      }
+      answers.push(text)
+    }
+    const now = (await read($, view))?.now ?? new Date().toISOString()
+    found = { id: item.id, state: 'read', source, markdown: contextText(source, answers, now), at: now }
+  } catch (thrown) {
+    const why = lastLines(thrown instanceof Error ? thrown.message : String(thrown))
+    found = { id: item.id, state: 'failed', source, reason: `${sourceLabel(source)} couldn't be read here: ${why}` }
+  }
+  // A press on another item's Context while this one read wins.
+  await update($, context, latest => (latest?.id === item.id ? found : latest))
+}
+
 async function openPane($: Engine): Promise<boolean> {
   return (await $.ui.open({ id: PANE, title: TITLE })).isPlaced
 }
@@ -313,12 +383,14 @@ export const register: Register = on => {
       undo: args => runChange($, args, { text: 'Undone.', isRefusal: false, undo: null }),
       ask: words => ask($, words),
       show: async id => void (await update($, shown, () => id)),
+      context: item => readContext($, item),
     }
     return drawPane(ui, presses, {
       view: current,
       today: todayOf(current),
       shown: picked,
       outcome: await read($, outcome),
+      context: await read($, context),
       inAssistant: holdsAgenda(current, await $.session.id()),
       hasPointer: e.surface === 'desktop' || e.surface === 'vscode',
     })
