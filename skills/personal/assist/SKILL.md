@@ -22,7 +22,7 @@ description: Make this long-running session on the devbox the user's assistant. 
 
 ## Words
 
-The assistant's glossary is `skills/personal/CONTEXT.md` in the skills repository: assistant session, agenda, working day, working hours, to-do, event, reminder, waiting on, heads-up, note, link, source, current work, sweep, morning brief, heartbeat, quiet hours, push, daily cap, pane, band, jot. ADR 0008 records why the skill looks like this.
+The assistant's glossary is `skills/personal/CONTEXT.md` in the skills repository: assistant session, agenda, working day, working hours, to-do, event, reminder, waiting on, heads-up, note, link, source, current work, sweep, journal, morning brief, heartbeat, quiet hours, push, daily cap, pane, band, jot. ADR 0008 records why the skill looks like this.
 
 ## Principles
 
@@ -31,4 +31,5 @@ The assistant's glossary is `skills/personal/CONTEXT.md` in the skills repositor
 - **A small context.** Sweeps run in fresh agents that read and write files in the sweep's folder. The session sees their one-line summaries and `apply`'s counts, never the messages. Context size times turns is what the assistant costs.
 - **Quiet unless it can't wait.** Outside working hours and on days that aren't working days, only reminders push. In working hours a session waiting on the user and an urgent ask push too. Everything else, the morning brief included, waits in the session for the user to look.
 - **Items keep a line, not the message.** An item from a source is a one-line title and a link. Message excerpts live only in the sweep's folder, which is deleted after two days.
+- **A journal for review.** `agenda.py` writes every change to an item and every sweep it applies to `~/.local/state/assist/journal.jsonl`, kept 90 days: refs, ids and titles, never message text. Agents read it to review what the assistant caught and how soon.
 - **The user's words decide.** An item the user entered closes only when the user says so. A dismissed item stays dismissed when its source shows it again.

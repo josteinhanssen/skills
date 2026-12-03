@@ -28,6 +28,7 @@ from pathlib import Path
 import clock
 import current_work
 import items
+import journal
 import owner
 import settings
 import spend
@@ -117,8 +118,11 @@ def _apply(args, config, now):
         doc = json.loads(text)
     except (OSError, json.JSONDecodeError) as error:
         raise Refusal(f"can't read the sweep's result: {error}") from None
+    folder = sweep_input.folder_of(args.file, store.state_dir())
     with _changing() as agenda:
-        return sweep.apply(agenda, now, config.timezone, doc)
+        result = sweep.apply(agenda, now, config.timezone, doc)
+        journal.note(agenda, sweep.journaled(agenda, now, doc, **folder))
+        return result
 
 
 def _view(args, config, now):

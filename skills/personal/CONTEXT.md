@@ -64,6 +64,10 @@ _Avoid_: focus, context
 One pass over the sources for what is new since the last pass. Fresh agents read Slack, Linear and Outlook and judge what they find; the heartbeat reads the devbox's sessions and goals itself. The assistant applies the result to the agenda in one step.
 _Avoid_: poll, scan, sync
 
+**Journal**:
+The record a review of the assistant reads: every change to an item and every sweep, with what became of each message the sweep found, kept for 90 days. It holds references and titles, never what a message says.
+_Avoid_: audit trail, history
+
 **Morning brief**:
 The assistant's account, at the start of each working day, of what the day holds and what came in since the last working day ended.
 _Avoid_: digest, daily summary, standup

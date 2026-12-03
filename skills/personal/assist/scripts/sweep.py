@@ -30,6 +30,8 @@ KEYS = ("swept", "add", "attach", "close", "calendarOff")
 CREATED_FIELDS = ("remind", "url")  # set only when a sweep adds the item, as for a note the user sent themselves
 ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS, *CREATED_FIELDS}
 REF_KEYS = {"source", "ref", "link"}
+CANDIDATE_KEYS = ("source", "ref", "at", "why")  # what the journal keeps of a candidate: never its text
+OUTCOME_KEYS = ("ok", "readUpTo", "error")  # and of how a source went
 
 
 def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
@@ -49,6 +51,35 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     if "calendarOff" in doc:
         _located("calendarOff", _calendar_off, agenda, tz, doc["calendarOff"])
     return result
+
+
+def journaled(agenda: dict, now: datetime, doc: dict, folder: str | None = None, given: object = None,
+              found: object = None) -> dict:
+    """The journal's entry for a result just applied: how each source went and, when the result came from a sweep's
+    folder, the folder's name, when the sweep started (`given`, its input), where each source started reading, and
+    each candidate the reader found (`found`) with the item now holding it. Only these plain values are kept, so
+    nothing a reader wrote beside them, such as a message's text, reaches the journal."""
+    entry: dict = {"at": iso(now), "entry": "sweep"}
+    if folder:
+        entry["folder"] = folder
+    if isinstance(given, dict):
+        if isinstance(given.get("now"), str):
+            entry["started"] = given["now"]
+        if isinstance(given.get("sources"), dict):
+            entry["since"] = {source: start["since"] for source, start in given["sources"].items()
+                              if isinstance(start, dict) and isinstance(start.get("since"), str)}
+    entry["swept"] = {source: {key: outcome[key] for key in OUTCOME_KEYS if key in outcome}
+                      for source, outcome in doc.get("swept", {}).items()}
+    candidates = found.get("candidates") if isinstance(found, dict) else None
+    if isinstance(candidates, list):
+        entry["candidates"] = [_candidate(agenda, c) for c in candidates if isinstance(c, dict)]
+    return entry
+
+
+def _candidate(agenda: dict, found: dict) -> dict:
+    kept = {key: found[key] if isinstance(found.get(key), str) else None for key in CANDIDATE_KEYS}
+    holding = items.holder(agenda, SourceRef(kept["source"], kept["ref"]))
+    return {**kept, "item": holding["id"] if holding else None}
 
 
 def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> dict[str, int]:
