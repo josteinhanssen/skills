@@ -12,13 +12,13 @@ Skills live under `skills/<category>/<name>/SKILL.md`, the layout the installer 
 |---|---|
 | `engineering/deliver` | Take the ADR and tickets from a grilling session to the integration branch and its dev deploy with sub-agents: Opus builds and checks its own risks, one strong review per batch |
 | `engineering/pursue` | Drive a goal the user sets ("get all of this deployed to test", "get this integration production ready") to its environment without the user: write the missing tickets, build them through deliver batches and quick batches, merge in rounds, and gather open questions for check-ins |
-| `personal/assist` | A long-running session on the devbox that keeps the user's agenda (to-dos, events, waiting-ons, heads-ups, notes, links) from what they tell it and from Slack, Linear, Outlook and their other Claude sessions, reminds them, briefs them each working morning, and says what to do now. Its views come next |
+| `personal/assist` | A long-running session on the devbox that keeps the user's agenda (to-dos, events, waiting-ons, heads-ups, notes, links) from what they tell it and from Slack, Linear, Outlook and their other Claude sessions, reminds them, briefs them each working morning, and says what to do now, in a pane beside it and a band in every session; `/jot` adds to it from any session |
 
 ## assist: design
 
 The user starts `/assist` in a session on the devbox, and it becomes the assistant session, which runs for weeks. It keeps the user's agenda: to-dos, events, waiting-ons, heads-ups, notes and links, with reminders set on to-dos and events. It fills the agenda from what the user tells it and from its sources (every Slack channel, Linear, Outlook mail and calendar, and the other Claude sessions on the devbox). It shows what to do now in a pane beside the session and a band in every devbox session, gives a morning brief each working day, and pushes only reminders and what can't wait. ADR [0008](docs/adr/0008-assistant-session.md) records the decisions; the words are in the assistant's [glossary](skills/personal/CONTEXT.md).
 
-It is built in three stages. The agenda script and the playbook (the heartbeat, sweeps, reminders and the brief) are in. The mod (the pane, the band and `/jot`) follows, after a prototype of the pane.
+It was built in three stages: the agenda script, the playbook (the heartbeat, sweeps, reminders and the brief), and the view (the pane, the band and `/jot`), after a prototype of the pane kept on the `prototype/assist-pane` branch.
 
 ### The session
 
@@ -30,6 +30,16 @@ It is built in three stages. The agenda script and the playbook (the heartbeat, 
 - **The morning brief** comes after the first sweep of each working day: today, what needs the user, waiting-ons due, new heads-ups, and the assistant's spend ([reference/brief.md](skills/personal/assist/reference/brief.md)).
 - **Spend.** The plan reports usage for the whole account, in whole percent. At each brief the session records the weekly percent; the tokens in every transcript on the machine between two records, priced at API rates, say what one percent costs, and the assistant's own transcripts say what it spent. Past the daily cap, sources are swept hourly. Usage on other machines makes the estimate err high.
 - **Outlook** comes through the Microsoft 365 connector, which a Global Administrator of the tenant must approve once, even for reading. Until then `mail` and `calendar` stay out of the `sources` setting and the assistant runs on Slack, Linear and the devbox.
+
+### The view
+
+The view is a Claude Code mod in `view/`, installed by adding that folder to `CLAUDE_CODE_PLUGIN_DIRS` on the devbox (`/assist setup` offers it; [reference/setup.md](skills/personal/assist/reference/setup.md), step 4).
+
+- **The pane** opens beside the assistant session by itself, and `/assist-view` opens it in any session. On top: the event in progress or the next one, a card with the first item that needs the user (overdue, sessions waiting, today's to-dos, asks) with its buttons and keys, and the rest of today around a line for now. Below: every list of the agenda, a row per item with its buttons on hover, and the last changes. A press says what it did, with Undo.
+- **The band** above the prompt of every session says whether the assistant runs, the next event, and what needs the user.
+- **`/jot <words>`** adds a to-do from any session, or a note, link, waiting-on or heads-up with `note:`, `link:`, `waiting:` or `heads-up:` first. When the words name a time, the assistant session sets it and gives the reminder its wake.
+
+Done, dismiss, delete and snooze run `agenda.py` with no model turn. A draft goes to the assistant session as the user's words, and only its own pane offers one. The view reads `agenda.py view` every 30 seconds while an assistant holds the agenda. Its tests run with `claude plugin test skills/personal/assist/view`, on a fixture `make_fixture.py` builds through the CLI.
 
 ### The agenda
 
@@ -281,4 +291,5 @@ skills/personal/
   assist/agents/openai.yaml  interface shim for the installer
   assist/reference/        the assistant session, sweeps, the morning brief and setup
   assist/scripts/          the agenda: its command line, settings, the clock and working days, items, sweeps and their input, upkeep, ownership, current work, the heartbeat, the devbox's sessions and goals, spend, the view's document, and their tests
+  assist/view/             the view, a Claude Code mod: manifest, hooks module (reading the agenda, drawing, wiring) and its test, the fixture and the script that makes it, state contract
 ```

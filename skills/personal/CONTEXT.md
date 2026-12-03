@@ -39,7 +39,7 @@ Something that touches the user's current work but asks nothing of them. One fro
 _Avoid_: FYI, notification, alert
 
 **Note**:
-A thought the user jots down, with no time and no done state. The assistant counts notes as part of the user's current work.
+A thought the user writes down, with no time and no done state. The assistant counts notes as part of the user's current work.
 _Avoid_: scratchpad (a Claude Code folder), memo
 
 **Link**:
@@ -81,3 +81,17 @@ _Avoid_: alert, ping, notification (a heads-up is no push)
 **Daily cap**:
 The share of the account's weekly usage limit the assistant may spend in a working day. Past it, it sweeps once an hour.
 _Avoid_: budget, quota
+
+## The view
+
+**Pane**:
+The agenda drawn beside the assistant session, with what needs the user first and a button for each change they make most.
+_Avoid_: dashboard, panel, sidebar
+
+**Band**:
+One row above the prompt of every session on the devbox: whether the assistant runs, the next event, and what needs the user.
+_Avoid_: status bar, banner
+
+**Jot**:
+An item the user adds from any session in their own words. When the words name a time, the assistant sets it.
+_Avoid_: quick add, capture
