@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Item } from '../types'
-import { atOffset, countdown, itemWhen, nextWords, snoozes } from './agenda'
+import { atOffset, capped, countdown, itemWhen, leadOf, momentsInWords, nextWords, snoozes } from './agenda'
 import { contextText, readingOf } from './context'
 import { readJot } from './jot'
 import { VIEW } from './view.fixture'
@@ -86,4 +86,21 @@ test('Context reads only an issue identifier or a Slack message, and keeps what 
   expect(contextText('linear', ['Issue OPS-1 not found'], '2026-12-02T10:40:00+01:00')).toBe('Issue OPS-1 not found')
   expect(contextText('linear', [JSON.stringify({ status: 'Todo', assignee: null })], '')).toBe('**Todo** · unassigned\n\n_No description._')
   expect(contextText('slack', ['THREAD: [Ola <o@example.com>]\n> <https://example.com/doc|the doc>'], '')).toBe('**Ola**\n> [the doc](https://example.com/doc)')
+})
+
+test('a log line says its times in words, and a long label is cut to fit', async () => {
+  const today = '2026-12-02'
+  expect(momentsInWords('snoozed until 2026-12-03T08:00:00+01:00', today)).toBe('snoozed until tomorrow 08:00')
+  expect(momentsInWords('due moved to 2026-12-02T15:00', today)).toBe('due moved to 15:00')
+  expect(capped('Polaris readiness', 24)).toBe('Polaris readiness')
+  expect(capped('A session with a very long name indeed', 12)).toBe('A session w…')
+})
+
+test('a session\'s to-do names its session by the words it starts with', async () => {
+  const item = VIEW.sections[0]!.items[0]!
+  const home = { name: 'Orion readiness', link: null }
+  const titled = (title: string, source: string) => ({ ...item, title, sources: [{ source, ref: 'x' }] })
+  expect(leadOf(titled('Goal orion-ready: PDF or JSON?', 'goal'), home)).toBe('Goal orion-ready')
+  expect(leadOf(titled('Orion readiness waits for you (input needed)', 'session'), home)).toBe('Orion readiness')
+  expect(leadOf(titled('unnamed waits for you (input needed)', 'session'), home)).toBe('unnamed')
 })

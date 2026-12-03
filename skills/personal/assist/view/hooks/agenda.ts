@@ -1,7 +1,7 @@
 // The agenda as the view reads it: times in words, the lists and what needs the user now, and what a press on an item
 // does. Nothing here touches the engine; register.tsx does.
 
-import type { Item, SectionName, View } from '../types'
+import type { Home, Item, SectionName, View } from '../types'
 
 export type Where = SectionName | 'snoozed' | 'notes' | 'links'
 export type Placed = { item: Item; where: Where }
@@ -358,4 +358,29 @@ export function snoozeChange(item: Item, choice: Snooze, today: string): Change 
 /** Whether a change can make a reminder the item held due at once: waking it from a snooze, or opening it again. */
 export function mayOweReminder(args: AgendaArgs): boolean {
   return args[0] === 'reopen' || (args[0] === 'snooze' && args[2] === 'none')
+}
+
+/** The session a session's or goal's to-do is in, as the sidebar names it, with its page where it has one. */
+export function homeOf(view: View, item: Item): Home | undefined {
+  const ref = item.sources[0]
+  if (ref?.source === 'goal') return view.homes?.[`goal:${ref.ref.split('/')[0]}`]
+  if (ref?.source === 'session') return view.homes?.[`session:${ref.ref.split('@')[0]}`]
+  return undefined
+}
+
+/** The words at the start of a goal's or session's to-do that name it: `Goal prod-release`, or the session's name. */
+export function leadOf(item: Item, home: Home): string | undefined {
+  if (item.sources[0]?.source === 'goal') return /^Goal [^:]+/.exec(item.title)?.[0]
+  if (item.title.startsWith(home.name)) return home.name
+  return /^.+?(?= waits for you)/.exec(item.title)?.[0]
+}
+
+/** A label cut to fit beside a title, so a long one can't push the row past its column. */
+export function capped(text: string, chars: number): string {
+  return text.length > chars ? `${text.slice(0, chars - 1)}…` : text
+}
+
+/** A log line's times in words: `snoozed until tomorrow 08:00`, not the ISO moment the agenda keeps. */
+export function momentsInWords(text: string, today: string): string {
+  return text.replace(/\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?/g, when => momentWords(when, today))
 }

@@ -482,5 +482,101 @@ export const VIEW: View = {
       "title": "Ask Erik how the test environment seeds its data",
       "what": "added"
     }
-  ]
+  ],
+  "calendar": {
+    "from": "2026-11-01",
+    "to": "2027-01-31",
+    "holidays": {
+      "2026-12-25": "Christmas Day",
+      "2026-12-26": "Boxing Day",
+      "2027-01-01": "New Year's Day"
+    },
+    "daysOff": [
+      "2026-12-21",
+      "2026-12-22",
+      "2026-12-23"
+    ],
+    "hours": "working",
+    "events": [
+      {
+        "id": "8",
+        "title": "Standup",
+        "start": "2026-12-02T09:00:00+01:00",
+        "end": "2026-12-02T09:15:00+01:00",
+        "calendars": []
+      },
+      {
+        "id": "9",
+        "title": "Design review: report builder",
+        "start": "2026-12-02T11:00:00+01:00",
+        "end": "2026-12-02T12:00:00+01:00",
+        "calendars": []
+      },
+      {
+        "id": "7",
+        "title": "1:1 with Ola",
+        "start": "2026-12-02T14:00:00+01:00",
+        "end": "2026-12-02T14:30:00+01:00",
+        "calendars": []
+      },
+      {
+        "id": "10",
+        "title": "Orion sync",
+        "start": "2026-12-03T10:00:00+01:00",
+        "end": "2026-12-03T10:30:00+01:00",
+        "calendars": []
+      }
+    ]
+  },
+  "work": {
+    "goals": [
+      {
+        "slug": "orion-ready",
+        "statement": "Get Orion production ready",
+        "state": "waits",
+        "session": {
+          "name": "Orion readiness",
+          "link": "https://claude.ai/code/session_01ORION"
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "name": "Orion readiness",
+        "repository": "/home/user/Dev/orion",
+        "status": "waiting",
+        "link": "https://claude.ai/code/session_01ORION"
+      },
+      {
+        "name": "Polaris release notes",
+        "repository": "/home/user/Dev/polaris",
+        "status": "busy",
+        "link": null
+      }
+    ],
+    "idle": 1
+  },
+  "homes": {
+    "goal:orion-ready": {
+      "name": "Orion readiness",
+      "link": "https://claude.ai/code/session_01ORION"
+    },
+    "session:sess-1": {
+      "name": "Orion readiness",
+      "link": "https://claude.ai/code/session_01ORION"
+    },
+    "session:sess-2": {
+      "name": "Polaris release notes",
+      "link": null
+    },
+    "session:sess-3": {
+      "name": "Spike on the importer",
+      "link": null
+    }
+  },
+  "spend": {
+    "percent": null,
+    "cap": 3,
+    "at": null
+  }
 }
