@@ -337,13 +337,14 @@ class Judging(CalendarTestCase):
         self.assertEqual([(e["id"], e["title"], e.get("repeats", False)) for e in given["events"]], [
             ("standup", "Stand-up", True), ("evt-review", "Design review", False), ("A1", "Dinner", False),
             ("evt-later", "Year planning", False)])
-        self.assertEqual(given["items"], [{"id": self.notes, "kind": "todo",
-                                           "title": "Prepare the notes for the design review"}])
+        self.assertEqual(given["relatable"], [{"id": self.notes, "kind": "todo",
+                                               "title": "Prepare the notes for the design review"}])
         result = self.judge(folder, {"id": "standup", "routine": True},
                             {"id": "evt-review", "routine": False, "related": self.notes},
-                            {"id": "evt-later", "routine": False, "work": "orion-ready"})
-        self.assertEqual(result["marked"], ["standup", "evt-review", "evt-later"])
-        self.assertEqual([e["title"] for e in self.sweep()[1]["events"]], ["Dinner"])
+                            {"id": "evt-later", "routine": False, "work": "orion-ready"},
+                            {"id": "A1", "routine": False})
+        self.assertEqual(result["marked"], ["standup", "evt-review", "evt-later", "A1"])
+        self.assertEqual(self.ok("sweep-input", "slack")["events"], 0)
 
         marks = self.marked()
         self.assertEqual(marks["Stand-up"], {"routine": True})
@@ -357,7 +358,7 @@ class Judging(CalendarTestCase):
         self.judge(folder, *({"id": key, "routine": False} for key in ("standup", "evt-review", "A1", "evt-later")))
         made = self.ok("sweep-input", "slack")
         given = json.loads((Path(made["dir"]) / "input.json").read_text())
-        self.assertEqual((made["events"], "events" in given, "items" in given), (0, False, False))
+        self.assertEqual((made["events"], "events" in given, "relatable" in given), (0, False, False))
 
     def test_a_renamed_event_is_judged_again(self):
         folder, _ = self.sweep()
@@ -374,7 +375,7 @@ class Judging(CalendarTestCase):
         folder, _ = self.sweep()
         for marks, why in (({"id": "nope", "routine": False}, "no event the sweep's input gave the judge"),
                            ({"id": "A1", "routine": "no"}, "routine is true or false"),
-                           ({"id": "A1", "routine": False, "related": "999"}, "related names no item"),
+                           ({"id": "A1", "routine": False, "related": "999"}, "related names no item the sweep"),
                            ({"id": "A1", "routine": False, "work": "x" * 61}, "at most 60 characters")):
             (folder / "result.json").write_text(json.dumps({"events": [marks]}))
             self.assertIn(why, self.refused("apply", str(folder / "result.json")))
@@ -386,6 +387,50 @@ class Judging(CalendarTestCase):
         self.judge(folder, {"id": "evt-review", "routine": False, "related": self.notes})
         self.ok("done", self.notes)
         self.assertEqual(self.marked()["Design review"], {})
+
+    def test_a_series_judged_once_whatever_its_moved_occurrence_is_called(self):
+        moved = ("UID:standup\nRECURRENCE-ID" + windows("20261204T091500") + "\nSUMMARY:Stand-up with demo\n"
+                 f"DTSTART{windows('20261204T100000')}\nDTEND{windows('20261204T103000')}\n")
+        self.publish("work", REVIEW, LATER, STANDUP, moved)
+        self.tick(at("10:00"))
+        folder, given = self.sweep(at("10:05"))
+        self.assertEqual([e["title"] for e in given["events"] if e["id"] == "standup"], ["Stand-up"])
+        self.judge(folder, *({"id": e["id"], "routine": True} for e in given["events"]), now=at("10:05"))
+        for hour in ("10:20", "10:35"):
+            self.assertEqual(self.ok("sweep-input", "slack", now=at(hour))["events"], 0)
+
+    def test_an_event_the_judge_leaves_out_is_offered_no_more(self):
+        folder, _ = self.sweep()
+        self.judge(folder, {"id": "standup", "routine": True})
+        self.assertEqual(self.ok("sweep-input", "slack")["events"], 0)
+        self.assertEqual(self.marked()["Dinner"], {})
+
+    def test_a_failed_sweep_marks_nothing(self):
+        folder, _ = self.sweep()
+        (folder / "failed.json").write_text(json.dumps({"swept": {"slack": {"ok": False, "error": "down"}}}))
+        self.ok("apply", str(folder / "failed.json"))
+        self.assertEqual(self.ok("sweep-input", "slack")["events"], 4)
+
+    def test_an_item_deleted_during_the_sweep_is_named_no_more_and_the_rest_applies(self):
+        folder, _ = self.sweep()
+        self.ok("delete", self.notes)
+        (folder / "result.json").write_text(json.dumps({
+            "swept": {"slack": {"ok": True}},
+            "add": [{"kind": "heads-up", "title": "Kari moved the review", "source": "slack", "ref": "C1/1.1",
+                     "link": "https://example.slack.com/archives/C1/p1"}],
+            "events": [{"id": "evt-review", "routine": False, "related": self.notes}]}))
+        self.ok("apply", str(folder / "result.json"))
+        self.assertEqual(self.marked()["Design review"], {})
+        self.assertIn("Kari moved the review", self.section("headsUps"))
+        journaled = json.loads((self.root / "state" / "journal.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(journaled["events"][0], {"id": "evt-review", "routine": False})
+
+    def test_calendars_taken_out_of_the_settings_take_their_marks(self):
+        folder, _ = self.sweep()
+        self.judge(folder, {"id": "evt-review", "routine": True})
+        self.read_from()
+        self.tick(at("10:00"))
+        self.assertEqual(self.marked(at("10:00"))["Design review"], {})
 
     def test_a_series_gone_from_every_calendar_is_judged_afresh_when_it_comes_back(self):
         folder, _ = self.sweep()

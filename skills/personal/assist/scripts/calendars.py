@@ -9,7 +9,8 @@ out-of-office days; and how each calendar went, with its failures in a row. `win
 
 A sweep's judge sees each event from now on once (`unjudged`), and each repeat once for its series: it marks the event
 routine or not, and names the open item or the part of the current work it relates to. The marks are kept by series
-with the title judged, so a renamed event is judged again, and the grid's events carry them. Judging adds no item.
+with the title judged, so a renamed event is judged again, and the grid's events carry them. A moved event is the same
+event. Judging adds no item.
 
 The tick hands each new reading to `apply`. Events in the next 14 days become or update event items from the source
 `calendar`, and an item the calendar closed opens again when its event comes back. An open item whose event has left
@@ -47,6 +48,7 @@ SOURCE = items.CALENDAR
 AHEAD = timedelta(days=14)
 REMOVED = "removed from your calendar"
 JUDGED_PER_SWEEP = 30
+BEYOND_READING = timedelta(days=366)  # past the end of any reading
 
 
 @dataclass(frozen=True)
@@ -144,24 +146,24 @@ def series_of(event: dict) -> str:
     return event.get("series") or event["id"]
 
 
-def unjudged(agenda: dict, state: Path, now: datetime, tz: tzinfo) -> list[dict]:
+def unjudged(agenda: dict, state: Path, now: datetime) -> list[dict]:
     """The events of the last reading that haven't ended and that the judge hasn't marked under their present title,
-    one for each series, soonest first and at most JUDGED_PER_SWEEP: each with its series as `id`, its title, start
-    and calendars, and `repeats` for a repeat."""
-    reading = load(state)
-    found: dict[str, dict] = {}
-    for event in reading["events"] if reading else ():
-        try:
-            key, title, ended = series_of(event), items.one_line(event["title"]), items.event_span(event, tz)[1] <= now
-        except (Refusal, KeyError, TypeError):
+    soonest first and at most JUDGED_PER_SWEEP: each with its series as `id`, its title, start and calendars, and
+    `repeats` for a repeat. A series' first occurrence that hasn't ended stands for it, so one moved occurrence with a
+    title of its own doesn't have the series judged again at every sweep."""
+    offered, seen = [], set()
+    for event in window(now, now + BEYOND_READING, state):
+        key = series_of(event)
+        if key in seen:
             continue
-        if ended or key in found or agenda["eventMarks"].get(key, {}).get("title") == title:
-            continue
-        found[key] = {"id": key, "title": title, "start": event["start"], "calendars": event["labels"],
-                      **({"repeats": True} if "series" in event else {})}
-        if len(found) == JUDGED_PER_SWEEP:
-            break
-    return list(found.values())
+        seen.add(key)
+        title = items.one_line(event["title"])
+        if agenda["eventMarks"].get(key, {}).get("title") != title:
+            offered.append({"id": key, "title": title, "start": event["start"], "calendars": event.get("labels", []),
+                            **({"repeats": True} if "series" in event else {})})
+            if len(offered) == JUDGED_PER_SWEEP:
+                break
+    return offered
 
 
 def _marks(agenda: dict, key: str) -> dict:
@@ -204,8 +206,9 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, reading: dict) -> dict:
 
 def forget(agenda: dict) -> None:
     """Drops what the calendars left in the agenda once the settings list none: their source's state and their days
-    off. Their items stay, and pass."""
+    off, and the judge's marks on their events. Their items stay, and pass."""
     agenda["sources"].pop(SOURCE, None)
+    agenda["eventMarks"] = {}
     clock.clear_calendar_off(agenda)
 
 
@@ -235,7 +238,7 @@ def _take(agenda: dict, now: datetime, tz: tzinfo, reading: dict) -> dict:
     }
     if "daysOff" in reading:
         doc["calendarOff"] = {"from": reading["from"], "to": reading["to"], "days": reading["daysOff"]}
-    if reading["complete"]:  # a series gone from every calendar needs its marks no more
+    if reading["complete"]:  # a series no longer in the span read is judged afresh if it comes back
         kept = {series_of(event) for event in reading["events"]}
         agenda["eventMarks"] = {key: mark for key, mark in agenda["eventMarks"].items() if key in kept}
     result = sweep.apply(agenda, now, tz, doc)

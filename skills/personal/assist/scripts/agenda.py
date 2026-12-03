@@ -123,7 +123,7 @@ def _apply(args, config, now):
     folder = sweep_input.folder_of(args.file, store.state_dir())
     with _changing() as agenda:
         result = sweep.apply(agenda, now, config.timezone, doc, folder.get("given"))
-        journal.note(agenda, sweep.journaled(agenda, now, doc, **folder))
+        journal.note(agenda, sweep.journaled(agenda, now, doc, marked=result["marked"], **folder))
         return result
 
 

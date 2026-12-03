@@ -307,6 +307,24 @@ test('the judge\'s marks: a routine event is quiet and undotted, a related one l
   expect(await ui.find({ key: 'card-event' })).toBeDefined()
   await ui.press({ key: 'card-event' })
   expect(await ui.find({ type: 'Text', text: 'FRIDAY 4 DECEMBER' })).toBeDefined()
+
+  // The goal the judge related an event to links back to that event's day.
+  await ui.press({ key: 'day-today' })
+  await ui.press({ key: 'work-event-orion-ready' })
+  expect(await ui.find({ type: 'Text', text: 'WEDNESDAY 9 DECEMBER' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a card links to the next event related to its item, never one that is over', async ($, on) => {
+  const events = [
+    { id: 'past', title: 'Allowlist sync', start: '2026-11-25T15:30:00+01:00', calendars: ['Work'], related: '11' },
+    { id: 'next', title: 'Allowlist sync', start: '2026-12-09T15:30:00+01:00', calendars: ['Work'], related: '11' },
+  ]
+  engine(on, { doc: { ...VIEW, span: { ...VIEW.span, events } } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  await ui.press({ key: 'show-11' })
+  expect((await ui.find({ key: 'card-event' }))?.props).toMatchObject({ label: 'Event 9 Dec 15:30: Allowlist sync' })
   await ui.unmount()
 })
 

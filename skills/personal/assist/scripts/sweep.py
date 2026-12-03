@@ -10,9 +10,10 @@ The result, every part optional:
      "attach":      [{"id": "7", "source": "linear", "ref": "ATE-1", "link": "..."}],
      "close":       [{"source": "slack", "ref": "...", "reason": "you replied in the thread"}],
      "calendarOff": {"from": "2026-12-01", "to": "2027-02-28", "days": ["2026-12-24"]},
+                    (the work calendar's days off for a span, which the heartbeat's reading of the calendars gives)
      "events":      [{"id": "<a series or event id>", "routine": false, "related": "7", "work": "orion-ready"}]}
-                    (the work calendar's days off for a span, which the heartbeat's reading of the calendars gives;
-                     and the judge's marks on the events the sweep's input gave it, `related` and `work` optional)
+                    (the judge's marks on the events the sweep's input gave it; `related` and `work` are optional,
+                     and an event it leaves out is marked neither routine nor related)
 
 A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
 the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already
@@ -56,39 +57,50 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object, given: object = 
         _located(where, _close, agenda, now, entry, result)
     if "calendarOff" in doc:
         _located("calendarOff", _calendar_off, agenda, tz, doc["calendarOff"])
-    offered = given.get("events") if isinstance(given, dict) else None
-    judged = {e["id"]: e for e in offered if isinstance(e, dict)} if isinstance(offered, list) else {}
+    offered = _given(given, "events")
+    relatable = set(_given(given, "relatable"))
     for where, entry in _entries(doc, "events", set(MARK_KEYS)):
-        _located(where, _mark, agenda, now, entry, judged, result)
+        _located(where, _mark, agenda, now, entry, offered, relatable, result)
+    if "events" in doc:  # one the judge left out is offered no more
+        for key in [key for key in offered if key not in result["marked"]]:
+            _mark(agenda, now, {"id": key, "routine": False}, offered, relatable, result)
     return result
 
 
-def _mark(agenda: dict, now: datetime, entry: dict, judged: dict, result: dict) -> None:
-    """Keeps the judge's marks on an event, by its series, with the title it judged."""
+def _given(given: object, key: str) -> dict[str, dict]:
+    """The entries of a list in the sweep's input, by id."""
+    found = given.get(key) if isinstance(given, dict) else None
+    return {e["id"]: e for e in found if isinstance(e, dict) and "id" in e} if isinstance(found, list) else {}
+
+
+def _mark(agenda: dict, now: datetime, entry: dict, offered: dict, relatable: set, result: dict) -> None:
+    """Keeps the judge's marks on an event the input offered, by its series, with the title it judged. An item the
+    user closed or deleted while the sweep ran is named no more."""
     key = entry.get("id")
-    if key not in judged:
+    if key not in offered:
         raise Refusal(f"{key!r} is no event the sweep's input gave the judge")
     if not isinstance(entry.get("routine"), bool):
         raise Refusal("routine is true or false")
     related, work = entry.get("related"), entry.get("work")
-    if related is not None and (not isinstance(related, str) or related not in agenda["items"]):
-        raise Refusal(f"related names no item: {related!r}")
+    if related is not None and related not in relatable:
+        raise Refusal(f"related names no item the sweep's input gave the judge: {related!r}")
     if work is not None and (not isinstance(work, str) or not work.strip() or "\n" in work or len(work) > WORK_CHARS):
         raise Refusal(f"work is one line of at most {WORK_CHARS} characters")
-    if related and not items.is_open(agenda["items"][related]):
-        related = None  # the user closed it while the sweep ran
-    agenda["eventMarks"][key] = {"title": judged[key]["title"], "routine": entry["routine"],
+    if related and (related not in agenda["items"] or not items.is_open(agenda["items"][related])):
+        related = None
+    agenda["eventMarks"][key] = {"title": offered[key]["title"], "routine": entry["routine"],
                                  **({"related": related} if related else {}),
                                  **({"work": work.strip()} if work else {}), "at": iso(now)}
     result["marked"].append(key)
 
 
 def journaled(agenda: dict, now: datetime, doc: dict, folder: str | None = None, given: object = None,
-              found: object = None) -> dict:
+              found: object = None, marked: list[str] | None = None) -> dict:
     """The journal's entry for a result just applied: how each source went and, when the result came from a sweep's
     folder, the folder's name, when the sweep started (`given`, its input), where each source started reading, and
     each candidate the reader found (`found`) with the item now holding it. Only these plain values are kept, so
-    nothing a reader wrote beside them, such as a message's text, reaches the journal."""
+    nothing a reader wrote beside them, such as a message's text, reaches the journal. The events marked go in as the
+    agenda kept them."""
     entry: dict = {"at": iso(now), "entry": "sweep"}
     if folder:
         entry["folder"] = folder
@@ -103,10 +115,9 @@ def journaled(agenda: dict, now: datetime, doc: dict, folder: str | None = None,
     candidates = found.get("candidates") if isinstance(found, dict) else None
     if isinstance(candidates, list):
         entry["candidates"] = [_candidate(agenda, c) for c in candidates if isinstance(c, dict)]
-    marks = doc.get("events")
-    if isinstance(marks, list) and marks:
-        entry["events"] = [{key: mark[key] for key in MARK_KEYS if key in mark}
-                           for mark in marks if isinstance(mark, dict)]
+    if marked:
+        entry["events"] = [{"id": key, **{k: v for k, v in agenda["eventMarks"][key].items() if k in MARK_KEYS}}
+                           for key in marked]
     return entry
 
 

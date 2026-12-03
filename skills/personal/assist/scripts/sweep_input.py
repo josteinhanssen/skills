@@ -3,7 +3,7 @@
 The input holds when each source was last read up to (a source never read starts where the morning brief's account
 does), the user's Slack ids, their current work, and the open items from the sources being swept, so the agents can
 close what is done. It also holds the calendar events the judge hasn't seen (`events`), with every open item that
-isn't an event (`items`), for the judge to say which of them each event relates to. The agents write what they find
+isn't an event (`relatable`), for the judge to say which of them each event relates to. The agents write what they find
 and their result in the same folder. It holds message excerpts, so folders older than two days are deleted when the
 next one is made.
 """
@@ -39,16 +39,12 @@ def prepare(agenda: dict, now: datetime, settings: Settings, working: WorkingDay
         "sources": {s: _from(agenda["sources"].get(s, {}).get("readUpTo", first)) for s in sources},
         "slack": settings.slack,
         "work": current_work.describe(agenda),
-        "open": [{key: item[key] for key in ("id", "kind", "title", "createdAt", "sources")}
-                 for item in sorted(agenda["items"].values(), key=lambda i: items.numeric(i["id"]))
-                 if items.is_open(item) and items.has_source(item, sources)],
+        "open": _open(agenda, ("id", "kind", "title", "createdAt", "sources"), lambda i: items.has_source(i, sources)),
     }
-    events = calendars.unjudged(agenda, state, now, settings.timezone)
+    events = calendars.unjudged(agenda, state, now)
     if events:
         given["events"] = events
-        given["items"] = [{key: item[key] for key in ("id", "kind", "title")}
-                          for item in sorted(agenda["items"].values(), key=lambda i: items.numeric(i["id"]))
-                          if items.is_open(item) and item["kind"] != "event"]
+        given["relatable"] = _open(agenda, ("id", "kind", "title"), lambda i: i["kind"] != "event")
     folder = _new_folder(state / "sweeps", now)
     (folder / "input.json").write_text(json.dumps(given, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"dir": str(folder), "sources": sources, "events": len(events)}
@@ -63,6 +59,12 @@ def folder_of(result: str, state: Path) -> dict:
     if folder.parent != (state / "sweeps").resolve():
         return {}
     return {"folder": folder.name, "given": _json(folder / "input.json"), "found": _json(folder / "candidates.json")}
+
+
+def _open(agenda: dict, keys: tuple[str, ...], keep) -> list[dict]:
+    """The open items `keep` takes, in id order, with these keys of each."""
+    ordered = sorted(agenda["items"].values(), key=lambda i: items.numeric(i["id"]))
+    return [{key: item[key] for key in keys} for item in ordered if items.is_open(item) and keep(item)]
 
 
 def _json(file: Path) -> object:
