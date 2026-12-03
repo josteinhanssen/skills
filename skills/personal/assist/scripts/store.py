@@ -1,18 +1,21 @@
 """Where the agenda lives and how it is read and changed: one JSON file, changed under a lock and replaced whole.
 
 ASSIST_STATE_DIR names the directory; it defaults to $XDG_STATE_HOME/assist (~/.local/state/assist). The directory
-and the file are readable by the user alone, since items carry summaries of their messages.
+and the file are readable by the user alone, since items carry summaries of their messages. A change that saves also
+writes its journal entries (journal.py).
 """
 from __future__ import annotations
 
 import fcntl
 import json
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+import journal
 from errors import Refusal
 
 VERSION = 1
@@ -42,9 +45,20 @@ def opened(directory: Path, write: bool) -> Iterator[dict]:
             agenda = _read(file)
             yield agenda
             if write:
+                pending = agenda.pop(journal.PENDING, [])
                 _write(file, agenda)
+                _journal(directory, pending)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _journal(directory: Path, entries: list[dict]) -> None:
+    """Writes the change's journal entries. The change is saved by now, so a journal that can't be written is
+    reported and doesn't fail it."""
+    try:
+        journal.write(directory, entries)
+    except OSError as error:
+        print(f"agenda: the journal couldn't be written ({error})", file=sys.stderr)
 
 
 def _read(file: Path) -> dict:

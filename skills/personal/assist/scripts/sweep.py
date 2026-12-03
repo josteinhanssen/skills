@@ -18,7 +18,9 @@ source keeps the time it last read up to and counts its failures in a row, which
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, tzinfo
+from pathlib import Path
 
 import clock
 import items
@@ -30,6 +32,7 @@ KEYS = ("swept", "add", "attach", "close", "calendarOff")
 CREATED_FIELDS = ("remind", "url")  # set only when a sweep adds the item, as for a note the user sent themselves
 ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS, *CREATED_FIELDS}
 REF_KEYS = {"source", "ref", "link"}
+CANDIDATE_KEYS = ("source", "ref", "at", "why")  # what the journal keeps of a candidate: never its text
 
 
 def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
@@ -49,6 +52,36 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
     if "calendarOff" in doc:
         _located("calendarOff", _calendar_off, agenda, tz, doc["calendarOff"])
     return result
+
+
+def journaled(agenda: dict, now: datetime, doc: dict, folder: Path | None) -> dict:
+    """The journal's entry for an applied result: from its folder, when the sweep started and where each source
+    started reading, and for each candidate the reader found, its ref, time and why, and the item now holding it."""
+    entry: dict = {"at": iso(now), "kind": "sweep"}
+    given = _json(folder / "input.json") if folder else None
+    if folder:
+        entry["folder"] = folder.name
+    if isinstance(given, dict):
+        entry["started"] = given.get("now")
+        entry["since"] = {s: v.get("since") for s, v in (given.get("sources") or {}).items() if isinstance(v, dict)}
+    entry["swept"] = doc.get("swept", {})
+    found = _json(folder / "candidates.json") if folder else None
+    if isinstance(found, dict) and isinstance(found.get("candidates"), list):
+        entry["candidates"] = [{**{key: c.get(key) for key in CANDIDATE_KEYS}, "item": _holding(agenda, c)}
+                               for c in found["candidates"] if isinstance(c, dict)]
+    return entry
+
+
+def _holding(agenda: dict, candidate: dict) -> str | None:
+    item = items.holder(agenda, SourceRef(candidate.get("source"), candidate.get("ref")))
+    return item["id"] if item else None
+
+
+def _json(file: Path) -> object:
+    try:
+        return json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def _swept(agenda: dict, now: datetime, tz: tzinfo, swept: object) -> dict[str, int]:

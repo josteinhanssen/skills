@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import Callable, Collection
 
+import journal
 from errors import Refusal
 from times import day_of, is_moment, iso, moment_of, next_day, parse_moment, parse_when
 
@@ -278,6 +279,7 @@ def event_span(item: dict, tz: tzinfo) -> tuple[datetime, datetime]:
 
 def record(agenda: dict, now: datetime, item: dict, what: str) -> None:
     agenda["log"].append({"at": iso(now), "id": item["id"], "title": item["title"], "what": what})
+    journal.note(agenda, {"kind": "item", **agenda["log"][-1]})
 
 
 def numeric(item_id: str) -> int:

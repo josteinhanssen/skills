@@ -9,7 +9,7 @@ The tick names the sources whose sweep is due. Slack is read through search, whi
 5. Write each `urgent:` line of the judge's reply in the session and push it. Sweeps run only in working hours, so these aren't quiet.
 6. Items the judge added may carry reminders, such as a note the user sent themselves. Run `AGENDA tick` once more and act on what it prints as the Heartbeat says, leaving out `sweep` and `brief`, which this turn is already doing.
 
-The folder keeps message excerpts, so nothing from it goes into the session, the agenda or a reply beyond an item's one-line title. `sweep-input` deletes folders older than two days.
+The folder keeps message excerpts, so nothing from it goes into the session, the agenda or a reply beyond an item's one-line title. `sweep-input` deletes folders older than two days. `apply` copies into the journal what a review needs from the folder first: when the sweep started, where each source started reading, and each candidate's ref, time, `why` and the item that holds it, never its text.
 
 ## The reader's brief
 
@@ -59,7 +59,7 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 > - a **heads-up** when it asks nothing of the user but is addressed to them, or touches their current work: a decision, a change, an outage or a deadline in an area of `work` or `linear`. A heads-up from a message addressed to the user says who and where: "Kari mentioned you in #platform about the release notes".
 > - nothing otherwise. Most topic candidates are nothing: chatter, a bot, a thread the user is already in with nothing new for them.
 >
-> Every message a person addresses to the user is an item, so the user sees each one: a `mention` or `dm` candidate a person wrote, and a `linear` candidate where someone mentions the user. It is a todo when it asks something of them and a heads-up otherwise, thanks and a mention in passing among them. A bot's message that relays one, such as Linear's Slack message about a comment, is the same item as the mention it relays, and several candidates from one conversation in this sweep make one item.
+> Every message a person addresses to the user is an item, so the user sees each one: a `mention` or `dm` candidate a person wrote, and a `linear` candidate where someone mentions the user. It is a todo when it asks something of them and a heads-up otherwise, thanks and a mention in passing among them. A bot's message that relays one, such as Linear's Slack message about a comment, is the same item as the mention it relays, and several candidates from one conversation in this sweep make one item. The item holds each of their refs: the others go in its `also` as `{"source", "ref", "link"}`, so the journal shows that every one of them reached the agenda.
 >
 > A `self-dm` candidate is the user writing to the assistant, so each one becomes an item. Its kind comes from its words: "call Kari tomorrow at 10" is a todo with `remind` set to that time, "idea: …" or a thought is a note, and a URL to keep is a link with `url` set to it. Read times against the candidate's `at` in the input's `timezone`.
 >
