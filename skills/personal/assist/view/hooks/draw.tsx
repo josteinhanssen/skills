@@ -5,7 +5,7 @@
 
 import type { Elements, RenderChildren } from 'claude-code'
 
-import type { Calendar, CalendarEvent, Issues, Item, ItemContext, Outcome, View } from '../types'
+import type { Issues, Item, ItemContext, Outcome, View } from '../types'
 import {
   type Action,
   type AgendaArgs,
@@ -19,10 +19,8 @@ import {
   countsLine,
   everything,
   failingLine,
-  homeOf,
   hrefOf,
   itemWhen,
-  leadOf,
   LISTS,
   momentsInWords,
   momentWords,
@@ -38,10 +36,12 @@ import {
   stepped,
   timeOf,
   todayOf,
+  WHERE,
   whenShort,
 } from './agenda'
+import { type DayRow, colorOf, dayMarks, dayRows, isTimed, labelsOf, monthNotes, untimedDues } from './calendar'
 import { readingOf } from './context'
-import { addDays, isoWeek, longDate, monthStart, monthTitle, monthWeeks, weekdayOf } from './dates'
+import { isoWeek, longDate, monthStart, monthTitle, monthWeeks, weekdayOf } from './dates'
 
 /** The elements every surface draws that the view uses. */
 export type Ui = Pick<Elements['mobile'], 'Box' | 'Text' | 'Button' | 'Link' | 'Markdown' | 'Progress'>
@@ -68,7 +68,7 @@ export type PaneState = {
   context: ItemContext | null
   /** Whether this session is the assistant, where words can go to it as the user's own. */
   inAssistant: boolean
-  /** The day the calendar shows, or null for today. */
+  /** The day shown under the month, or null for today. */
   day: string | null
   /** How many months from now's the grid shows. */
   month: number
@@ -77,8 +77,8 @@ export type PaneState = {
   columns: number
 }
 
-/** A grey that lightens a dark page and darkens a light one a little: a filled panel in either mode. */
-const PANEL = '#8080801a'
+/** A grey that lightens a dark page and darkens a light one a little: a filled block in either mode. */
+const FILL = '#8080801a'
 const ACCENT = 'warning'
 /** From this wide, three columns; from MEDIUM, the clock as a strip over two. */
 const WIDE = 150
@@ -89,45 +89,20 @@ const DAY_CELL = 5
 /** The day picked in the grid, and a day off, as tints under the day. */
 const PICKED = '#58a6ff4d'
 const OFF_DAY = '#d2992233'
-/** Each calendar's colour, by its label's place among the labels in the span. */
-const CALENDAR_COLORS = ['suggestion', 'merged', 'autoAccept', 'permission', 'remember']
 /** Each kind of row action: its icon, muted, and its word's colour while the pointer is on the row. */
 type Look = { icon: string; tint: string; color: string }
 const DONE: Look = { icon: '✓', tint: '#3fb950b3', color: 'success' }
 const SNOOZE: Look = { icon: '◷', tint: '#58a6ffb3', color: 'suggestion' }
 const CLOSE: Look = { icon: '✕', tint: '#f85149a6', color: 'error' }
 const DETAILS: Look = { icon: '›', tint: '#8b949eb3', color: 'text' }
-const DO_LISTS: Where[] = ['overdue', 'today', 'sessions', 'asks']
-const KNOW_LISTS: Where[] = ['waiting', 'headsUps', 'upcoming', 'snoozed', 'notes', 'links']
+const DO_LISTS = WHERE.filter(where => LISTS[where].column === 'do')
+const KNOW_LISTS = WHERE.filter(where => LISTS[where].column === 'know')
 const RECENT_SHOWN = 3
 const SOURCE_CHARS = 24
 
-// --- the calendar ------------------------------------------------------------------------------------------------------
-
-/** The calendar's span, or, from an agenda.py older than the pane's columns, the agenda's own events. */
-function calendarOf(view: View): Calendar {
-  if (view.calendar) return view.calendar
-  const today = todayOf(view)
-  const events = everything(view).flatMap(({ item }) =>
-    item.kind === 'event' && item.start
-      ? [{ id: item.id, title: item.title, start: item.start, end: item.end, calendars: [] }]
-      : [],
-  )
-  return { from: monthStart(today, -1), to: addDays(monthStart(today, 2), -1), holidays: {}, daysOff: [], hours: 'working',
-    events }
-}
-
-/** Each calendar's colour. An event the user entered is in none and takes `subtle`. */
-function calendarColors(calendar: Calendar): (label: string | undefined) => string {
-  const labels = [...new Set(calendar.events.flatMap(e => e.calendars))].sort()
-  return label => {
-    const at = label === undefined ? -1 : labels.indexOf(label)
-    return at < 0 ? 'subtle' : (CALENDAR_COLORS[at % CALENDAR_COLORS.length] ?? 'subtle')
-  }
-}
-
-function isTimed(event: CalendarEvent): boolean {
-  return event.start.length > 10
+/** Overdue is drawn in red wherever it shows; every other list in the colour given. */
+function overdueOr(where: Where, color: string): string {
+  return where === 'overdue' ? 'error' : color
 }
 
 // --- the pane ----------------------------------------------------------------------------------------------------------
@@ -135,7 +110,6 @@ function isTimed(event: CalendarEvent): boolean {
 export function drawPane(ui: Ui, presses: Presses, s: PaneState) {
   const { Box } = ui
   const card = shownItem(s.view, s.shown)
-  const calendar = calendarOf(s.view)
   const column = (key: string, grow: number, children: RenderChildren[]) => (
     <Box key={key} width={0} flexGrow={grow} minWidth={0} overflow="hidden" flexDirection="column" gap={1}>
       {children}
@@ -145,11 +119,11 @@ export function drawPane(ui: Ui, presses: Presses, s: PaneState) {
     return (
       <Box flexDirection="row" gap={2} alignItems="flex-start" paddingX={1}>
         <Box key="when" width={WHEN_WIDTH} flexShrink={0} overflow="hidden" flexDirection="column" gap={1}>
-          {drawClock(ui, s.view, calendar)}
-          {drawMonth(ui, presses, s, calendar)}
-          {drawDay(ui, presses, s, calendar)}
+          {drawClock(ui, s.view)}
+          {drawMonth(ui, presses, s)}
+          {drawDay(ui, presses, s)}
         </Box>
-        {column('do', 3, [drawDo(ui, presses, s, card, calendar)])}
+        {column('do', 3, [drawDo(ui, presses, s, card)])}
         {column('know', 2, [drawKnow(ui, presses, s, card)])}
       </Box>
     )
@@ -157,9 +131,9 @@ export function drawPane(ui: Ui, presses: Presses, s: PaneState) {
   if (s.columns >= MEDIUM) {
     return (
       <Box flexDirection="column" gap={1} paddingX={1}>
-        {drawStrip(ui, s.view, calendar)}
+        {drawStrip(ui, s.view)}
         <Box flexDirection="row" gap={2} alignItems="flex-start">
-          {column('do', 3, [drawDo(ui, presses, s, card, calendar), drawDay(ui, presses, s, calendar)])}
+          {column('do', 3, [drawDo(ui, presses, s, card), drawDay(ui, presses, s)])}
           {column('know', 2, [drawKnow(ui, presses, s, card)])}
         </Box>
       </Box>
@@ -167,9 +141,9 @@ export function drawPane(ui: Ui, presses: Presses, s: PaneState) {
   }
   return (
     <Box flexDirection="column" gap={1} paddingX={1}>
-      {drawStrip(ui, s.view, calendar)}
-      {drawDo(ui, presses, s, card, calendar)}
-      {drawDay(ui, presses, s, calendar)}
+      {drawStrip(ui, s.view)}
+      {drawDo(ui, presses, s, card)}
+      {drawDay(ui, presses, s)}
       {drawKnow(ui, presses, s, card)}
     </Box>
   )
@@ -214,18 +188,18 @@ function drawStatus(ui: Ui, view: View) {
 }
 
 /** `Week 49`, and today's holiday, quiet hours or day off when they apply. */
-function hoursWords(view: View, calendar: Calendar): string {
+function hoursWords(view: View): string {
   const today = todayOf(view)
-  const holiday = calendar.holidays[today]
+  const holiday = view.span.holidays[today]
   return [
     `Week ${isoWeek(today)}`,
     ...(holiday ? [holiday] : []),
-    ...(calendar.hours === 'quiet' ? ['quiet hours'] : calendar.hours === 'dayOff' ? ['day off'] : []),
+    ...(view.span.hours === 'quiet' ? ['quiet hours'] : view.span.hours === 'dayOff' ? ['day off'] : []),
   ].join(' · ')
 }
 
 /** What the clock says under itself: sources that fail, and how to start an assistant when none runs. */
-function drawAlerts(ui: Ui, view: View) {
+function drawWarnings(ui: Ui, view: View) {
   const { Text } = ui
   return [
     ...(view.failing.length > 0
@@ -255,10 +229,10 @@ function drawNext(ui: Ui, view: View) {
   ) : null
 }
 
-function drawClock(ui: Ui, view: View, calendar: Calendar) {
+function drawClock(ui: Ui, view: View) {
   const { Box, Text } = ui
   return (
-    <Box key="clock" backgroundColor={PANEL} paddingX={1} paddingY="xs" flexDirection="column">
+    <Box key="clock" backgroundColor={FILL} paddingX={1} paddingY="xs" flexDirection="column">
       <Box flexDirection="row" justifyContent="space-between" alignItems="center">
         <Text size="title" weight="semibold" tabular>
           {timeOf(view.now)}
@@ -267,19 +241,19 @@ function drawClock(ui: Ui, view: View, calendar: Calendar) {
       </Box>
       <Text weight="medium">{longDate(todayOf(view))}</Text>
       <Text dimColor size="footnote">
-        {hoursWords(view, calendar)}
+        {hoursWords(view)}
       </Text>
       {drawNext(ui, view)}
-      {drawAlerts(ui, view)}
+      {drawWarnings(ui, view)}
     </Box>
   )
 }
 
 /** The clock in a row over the columns, when the pane is too narrow for When. */
-function drawStrip(ui: Ui, view: View, calendar: Calendar) {
+function drawStrip(ui: Ui, view: View) {
   const { Box, Text } = ui
   return (
-    <Box key="strip" backgroundColor={PANEL} paddingX={1} paddingY="xs" flexDirection="column">
+    <Box key="strip" backgroundColor={FILL} paddingX={1} paddingY="xs" flexDirection="column">
       <Box flexDirection="row" gap={2} alignItems="center" flexWrap="wrap">
         <Text size="heading" weight="semibold" tabular>
           {timeOf(view.now)}
@@ -287,65 +261,33 @@ function drawStrip(ui: Ui, view: View, calendar: Calendar) {
         <Text>
           {longDate(todayOf(view))}{' '}
           <Text dimColor size="footnote">
-            {hoursWords(view, calendar)}
+            {hoursWords(view)}
           </Text>
         </Text>
         {drawNext(ui, view)}
         {drawStatus(ui, view)}
       </Box>
-      {drawAlerts(ui, view)}
+      {drawWarnings(ui, view)}
     </Box>
   )
 }
 
-/** Each date with an event that isn't routine, a due or a reminder, with the colour of its dot. */
-function dayMarks(view: View, calendar: Calendar, colorOf: (label: string | undefined) => string): Record<string, string> {
-  const marks: Record<string, string> = {}
-  for (const event of calendar.events) {
-    const date = event.start.slice(0, 10)
-    if (!event.routine && !marks[date]) marks[date] = colorOf(event.calendars[0])
-  }
-  for (const { item } of everything(view)) {
-    for (const when of [item.due, item.remind]) {
-      if (when && item.kind !== 'event' && !marks[when.slice(0, 10)]) marks[when.slice(0, 10)] = 'subtle'
-    }
-  }
-  return marks
-}
-
-/** The month's holidays and days off in a line: `25 Christmas Day · 26 Boxing Day · off 24, 28–31`. */
-function monthNotes(calendar: Calendar, month: string): string {
-  const holidays = Object.entries(calendar.holidays)
-    .filter(([date]) => date.startsWith(month))
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, name]) => `${Number(date.slice(8, 10))} ${name}`)
-  const off = calendar.daysOff.filter(d => d.startsWith(month)).map(d => Number(d.slice(8, 10))).sort((a, b) => a - b)
-  const runs: string[] = []
-  for (let n = 0; n < off.length; n++) {
-    let end = n
-    while (end + 1 < off.length && off[end + 1] === (off[end] ?? 0) + 1) end++
-    runs.push(end > n ? `${off[n]}–${off[end]}` : `${off[n]}`)
-    n = end
-  }
-  return [...holidays, ...(runs.length ? [`off ${runs.join(', ')}`] : [])].join(' · ')
-}
-
 /** A month, Monday first, with ISO weeks. Today is filled, the day picked tinted, and a day with something in it
  *  dotted in its calendar's colour. It steps only within the span the view gives. */
-function drawMonth(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
+function drawMonth(ui: Ui, presses: Presses, s: PaneState) {
   const { Box, Text, Button } = ui
   const today = s.today
   const first = monthStart(today, s.month)
   const month = first.slice(0, 7)
   const selected = s.day ?? today
-  const colorOf = calendarColors(calendar)
-  const marks = dayMarks(s.view, calendar, colorOf)
-  const notes = monthNotes(calendar, month)
-  const canBack = monthStart(today, s.month - 1) >= calendar.from
-  const canOn = monthStart(today, s.month + 1) <= calendar.to
-  const labels = [...new Set(calendar.events.flatMap(e => e.calendars))].sort()
+  const span = s.view.span
+  const marks = dayMarks(s.view)
+  const notes = monthNotes(span, month)
+  const canBack = monthStart(today, s.month - 1) >= span.from
+  const canOn = monthStart(today, s.month + 1) <= span.to
+  const labels = labelsOf(span)
   return (
-    <Box key="month" backgroundColor={PANEL} paddingX={1} paddingY="xs" flexDirection="column">
+    <Box key="month" backgroundColor={FILL} paddingX={1} paddingY="xs" flexDirection="column">
       <Box flexDirection="row" justifyContent="space-between" alignItems="center">
         <Text weight="semibold">{monthTitle(first)}</Text>
         <Box flexDirection="row" gap={1} alignItems="center">
@@ -387,8 +329,8 @@ function drawMonth(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
             const inMonth = date.slice(0, 7) === month
             const isToday = date === today
             const isPicked = date === selected && !isToday
-            const isFree = weekdayOf(date) > 4 || !!calendar.holidays[date]
-            const isOff = calendar.daysOff.includes(date)
+            const isFree = weekdayOf(date) > 4 || !!span.holidays[date]
+            const isOff = span.daysOff.includes(date)
             const mark = inMonth ? marks[date] : undefined
             // A Button draws its label in its own style, so the day's colours sit on its Box and the dot beside it.
             const fill = isToday ? 'claude' : isPicked ? PICKED : isOff && inMonth ? OFF_DAY : undefined
@@ -413,7 +355,7 @@ function drawMonth(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
         <Text size="footnote">
           {labels.map(label => (
             <Text key={`legend-${label}`}>
-              <Text color={colorOf(label)}>● </Text>
+              <Text color={colorOf(span, label)}>● </Text>
               <Text dimColor>{label} </Text>
             </Text>
           ))}
@@ -423,58 +365,20 @@ function drawMonth(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
   )
 }
 
-type Moment = {
-  key: string
-  at: string
-  until?: string
-  title: string
-  glyph: string
-  color: string
-  isRoutine: boolean
-  /** The open item a meeting relates to, by its title. */
-  related?: string
-}
-
-/** A day's timed events from every calendar, its timed dues and its reminders, in time order. */
-function momentsOf(s: PaneState, calendar: Calendar, date: string): Moment[] {
-  const now = Date.parse(s.view.now)
-  const isToday = date === s.today
-  const colorOf = calendarColors(calendar)
-  const titleOf = (id: string | undefined) => (id ? everything(s.view).find(p => p.item.id === id)?.item.title : undefined)
-  const moments: Moment[] = calendar.events
-    .filter(e => isTimed(e) && e.start.slice(0, 10) === date)
-    .map(e => ({ key: e.id, at: e.start, until: e.end, title: e.title, glyph: '●', color: colorOf(e.calendars[0]),
-      isRoutine: !!e.routine, related: titleOf(e.related) }))
-  for (const { item, where } of everything(s.view)) {
-    if (item.kind !== 'event' && item.due?.slice(0, 10) === date && timeOf(item.due)) {
-      moments.push({ key: `due-${item.id}`, at: item.due, title: `${item.title} (due)`, glyph: '○', color: 'subtle',
-        isRoutine: false })
-    }
-    if (where !== 'snoozed' && item.remind?.slice(0, 10) === date && (!isToday || Date.parse(item.remind) >= now)) {
-      moments.push({ key: `remind-${item.id}`, at: item.remind, title: `Reminder: ${item.title}`, glyph: '⏰',
-        color: 'subtle', isRoutine: false })
-    }
-  }
-  return moments.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-}
-
 /** The day picked in the month, today unless another is: its all-day events, what is due that day, and its timed
  *  moments. Today's are drawn around a line for now. */
-function drawDay(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
+function drawDay(ui: Ui, presses: Presses, s: PaneState) {
   const { Box, Text, Button } = ui
+  const span = s.view.span
   const date = s.day ?? s.today
   const isToday = date === s.today
   const now = Date.parse(s.view.now)
-  const colorOf = calendarColors(calendar)
-  const holiday = calendar.holidays[date]
-  const isOff = calendar.daysOff.includes(date)
-  const allDay = calendar.events.filter(e => !isTimed(e) && e.start.slice(0, 10) === date)
-  // What is due that day with no time, which the grid's dot marks. Today's are in Do's lists already.
-  const dueThatDay = isToday
-    ? []
-    : everything(s.view).filter(p => p.item.kind !== 'event' && p.item.due?.slice(0, 10) === date && !timeOf(p.item.due))
-  const moments = momentsOf(s, calendar, date)
-  const row = (m: Moment) => {
+  const holiday = span.holidays[date]
+  const isOff = span.daysOff.includes(date)
+  const allDay = span.events.filter(e => !isTimed(e) && e.start.slice(0, 10) === date)
+  const dueThatDay = untimedDues(s.view, date)
+  const moments = dayRows(s.view, date)
+  const row = (m: DayRow) => {
     const isPast = isToday && Date.parse(m.until ?? m.at) < now
     return (
       <Box key={`moment-${m.key}`} flexDirection="row" gap={1}>
@@ -497,7 +401,7 @@ function drawDay(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
     )
   }
   return (
-    <Box key="day" backgroundColor={PANEL} paddingX={1} paddingY="xs" flexDirection="column">
+    <Box key="day" backgroundColor={FILL} paddingX={1} paddingY="xs" flexDirection="column">
       <Box flexDirection="row" justifyContent="space-between" alignItems="center">
         <Text size="caption" weight="semibold" dimColor>
           {isToday ? 'TODAY' : longDate(date).toUpperCase()}
@@ -515,13 +419,13 @@ function drawDay(ui: Ui, presses: Presses, s: PaneState, calendar: Calendar) {
       )}
       {allDay.map(e => (
         <Text key={`all-day-${e.id}`} wrap="truncate-end">
-          <Text color={colorOf(e.calendars[0])}>▬</Text> {e.title}{' '}
+          <Text color={colorOf(span, e.calendars[0])}>▬</Text> {e.title}{' '}
           <Text dimColor size="footnote">
             all day
           </Text>
         </Text>
       ))}
-      {dueThatDay.map(({ item }) => (
+      {dueThatDay.map(item => (
         <Text key={`due-that-day-${item.id}`} wrap="truncate-end">
           <Text color="subtle">○</Text> {item.title}{' '}
           <Text dimColor size="footnote">
@@ -582,7 +486,7 @@ function drawAction(ui: Ui, presses: Presses, action: Action, key: string, isMai
   )
 }
 
-function drawDo(ui: Ui, presses: Presses, s: PaneState, card: Placed | undefined, calendar: Calendar) {
+function drawDo(ui: Ui, presses: Presses, s: PaneState, card: Placed | undefined) {
   const { Box, Text, Button } = ui
   const queue = needsYou(s.view)
   const index = queue.findIndex(p => p.item.id === card?.item.id)
@@ -609,7 +513,7 @@ function drawDo(ui: Ui, presses: Presses, s: PaneState, card: Placed | undefined
             </Box>
           )}
         </Box>
-        {card ? drawCard(ui, presses, s, card, calendar) : <Text color="success">Nothing needs you now.</Text>}
+        {card ? drawCard(ui, presses, s, card) : <Text color="success">Nothing needs you now.</Text>}
       </Box>
       {DO_LISTS.map(where => drawList(ui, presses, s, where, shownId))}
     </Box>
@@ -617,21 +521,21 @@ function drawDo(ui: Ui, presses: Presses, s: PaneState, card: Placed | undefined
 }
 
 /** The item that needs the user first, or the one they picked: what it is, and every press for it in one row. */
-function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed, calendar: Calendar) {
+function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed) {
   const { Box, Text, Button, Link } = ui
   const { item, where } = card
   const actions = actionsFor(card, s.inAssistant)
   const close = closerFor(item)
   const choices = snoozable(card) ? snoozes(s.view.now) : []
   const list = LISTS[where]
-  const color = where === 'overdue' ? 'error' : ACCENT
-  const home = homeOf(s.view, item)
+  const color = overdueOr(where, ACCENT)
+  const home = item.home
   const about = [list.why ?? list.title, home?.name ?? sourceName(item), itemWhen(item, s.today)].filter(Boolean)
-  const meeting = calendar.events.find(e => e.related === item.id)
+  const related = s.view.span.events.find(e => e.related === item.id)
   const reading = readingOf(item)
   const context = s.context?.id === item.id ? s.context : null
   return (
-    <Box key={`card-${item.id}`} backgroundColor={PANEL} borderStyle="round" borderColor={color} paddingX={1}
+    <Box key={`card-${item.id}`} backgroundColor={FILL} borderStyle="round" borderColor={color} paddingX={1}
       paddingY="xs" flexDirection="column" gap={1}>
       <Box flexDirection="column">
         <Text color={color} size="caption" weight="semibold" wrap="truncate-end">
@@ -641,10 +545,10 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed, calendar
           {item.title}
         </Text>
         {item.text && <Text dimColor>{item.text}</Text>}
-        {meeting && (
+        {related && (
           <Text size="footnote">
-            <Text color={calendarColors(calendar)(meeting.calendars[0])}>●</Text> Meeting{' '}
-            {momentWords(meeting.start, s.today)}: {meeting.title}
+            <Text color={colorOf(s.view.span, related.calendars[0])}>●</Text> Event{' '}
+            {momentWords(related.start, s.today)}: {related.title}
           </Text>
         )}
       </Box>
@@ -705,7 +609,7 @@ function drawList(ui: Ui, presses: Presses, s: PaneState, where: Where, shownId:
   }
   return (
     <Box key={`list-${where}`} flexDirection="column">
-      <Text size="caption" weight="semibold" color={where === 'overdue' ? 'error' : 'subtle'}>
+      <Text size="caption" weight="semibold" color={overdueOr(where, 'subtle')}>
         {LISTS[where].title.toUpperCase()} · {rows.length}
       </Text>
       {rows.flatMap((row, n) => [
@@ -759,18 +663,18 @@ function drawRowActions(ui: Ui, presses: Presses, s: PaneState, row: Placed) {
 }
 
 /** A row: its time, its title with where it came from beside it, and its actions under it. A goal's or session's
- *  to-do links the words that name it to the session's page; the rest link their source. The whole row lights while
- *  the pointer is on it. */
+ *  to-do links the words that name it to the session's page, or, with no page, names the session beside it; the rest
+ *  link their source. The whole row lights while the pointer is on it. */
 function drawRow(ui: Ui, presses: Presses, s: PaneState, row: Placed) {
   const { Box, Text, Link } = ui
   const { item } = row
-  const home = homeOf(s.view, item)
-  const lead = home?.link ? leadOf(item, home) : undefined
+  const home = item.home
+  const lead = home?.link ? home.lead : undefined
   const href = hrefOf(item)
-  const source = capped(sourceName(item), SOURCE_CHARS)
+  const source = capped(home?.name ?? sourceName(item), SOURCE_CHARS)
   const reminder = item.remind ? `  ⏰ ${momentWords(item.remind, s.today)}` : ''
   return (
-    <Box key={`row-${item.id}`} flexDirection="column" hover={{ scope: `row-${item.id}`, backgroundColor: PANEL }}>
+    <Box key={`row-${item.id}`} flexDirection="column" hover={{ scope: `row-${item.id}`, backgroundColor: FILL }}>
       <Box flexDirection="row" gap={1}>
         <Box width={5} flexShrink={0}>
           <Text dimColor tabular>
@@ -812,14 +716,15 @@ function folderOf(path: string): string {
   return path.replace(/\/+$/, '').split('/').pop() || path
 }
 
-/** The goals that aren't done, the Linear issues in progress, and the sessions at work. */
+/** The goals that aren't done, the Linear issues in progress, and the sessions at work, or what couldn't be read. */
 function drawWork(ui: Ui, s: PaneState) {
   const { Box, Text, Link } = ui
   const work = s.view.work
   const issues = s.issues
-  const isEmpty = !work?.goals.length && !work?.sessions.length && !(issues && 'issues' in issues && issues.issues.length)
+  const isEmpty = !work.goals.length && !work.sessions.length && !work.unread.length &&
+    !(issues && 'issues' in issues && issues.issues.length)
   return (
-    <Box key="work" backgroundColor={PANEL} paddingX={1} paddingY="xs" flexDirection="column">
+    <Box key="work" backgroundColor={FILL} paddingX={1} paddingY="xs" flexDirection="column">
       <Text size="caption" weight="semibold" dimColor>
         CURRENT WORK
       </Text>
@@ -828,7 +733,12 @@ function drawWork(ui: Ui, s: PaneState) {
           No goals, issues in progress or sessions at work.
         </Text>
       )}
-      {work?.goals.map(goal => (
+      {work.unread.length > 0 && (
+        <Text color="warning" size="footnote">
+          ⚠ The {work.unread.join(' and ')} on the devbox can't be read.
+        </Text>
+      )}
+      {work.goals.map(goal => (
         <Text key={`goal-${goal.slug}`} wrap="truncate-end">
           <Text color={goal.state === 'waits' ? ACCENT : 'success'}>●</Text>{' '}
           {goal.session?.link ? <Link href={goal.session.link} label={goal.slug} /> : goal.slug}{' '}
@@ -855,7 +765,7 @@ function drawWork(ui: Ui, s: PaneState) {
           Linear issues couldn't be read: {issues.error}
         </Text>
       )}
-      {work?.sessions.map(session => (
+      {work.sessions.map(session => (
         <Text key={`session-${session.name}-${session.repository}`} wrap="truncate-end">
           <Text color={session.status === 'waiting' ? ACCENT : 'success'}>●</Text>{' '}
           {session.link ? <Link href={session.link} label={session.name} /> : session.name}{' '}
@@ -864,7 +774,7 @@ function drawWork(ui: Ui, s: PaneState) {
           </Text>
         </Text>
       ))}
-      {!!work?.idle && (
+      {work.idle > 0 && (
         <Text dimColor size="footnote">
           {work.idle} idle
         </Text>
@@ -899,7 +809,7 @@ function drawKnow(ui: Ui, presses: Presses, s: PaneState, card: Placed | undefin
             ))}
           </Text>
         )}
-        {spend && spend.percent !== null && (
+        {spend.percent !== null && (
           <Progress label="Spend today" value={Math.min(spend.percent, spend.cap)} max={spend.cap}
             valueText={`${spend.percent}% of the week, cap ${spend.cap}%`} />
         )}

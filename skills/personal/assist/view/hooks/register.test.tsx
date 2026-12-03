@@ -264,13 +264,13 @@ test('the month steps within the span the view gives, and a day pressed shows wh
 })
 
 test('each calendar has its colour, and the clock says when it is quiet hours', async ($, on) => {
-  const calendar = VIEW.calendar!
+  const span = VIEW.span
   const events = [
     { id: 'w1', title: 'Steering group', start: '2026-12-02T13:00:00+01:00', calendars: ['Work'] },
     { id: 'f1', title: 'Board meeting', start: '2026-12-09T18:00:00+01:00', calendars: ['Family', 'Work'] },
     { id: 'p1', title: 'Dentist', start: '2026-12-10', calendars: ['Personal'] },
   ]
-  engine(on, { doc: { ...VIEW, calendar: { ...calendar, hours: 'quiet', events } } })
+  engine(on, { doc: { ...VIEW, span: { ...span, hours: 'quiet', events } } })
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: 'Week 49 · quiet hours' })).toBeDefined()
@@ -422,6 +422,29 @@ test('a row\'s source opens the item there, and a session\'s or goal\'s opens it
   await ui.press({ key: 'show-14' })
   expect(await ui.find({ type: 'Text', text: /^Waits for you · Orion readiness/ })).toBeDefined()
   expect((await ui.find({ type: 'Link', text: 'Open the session' }))?.props).toMatchObject({ href: page })
+  await ui.unmount()
+})
+
+test('a session\'s to-do with no page names its session beside it', async ($, on) => {
+  const sessions = VIEW.sections[2]!
+  const renamed = sessions.items.map(item => ({ ...item, home: { name: 'Orion go-live', link: null } }))
+  engine(on, { doc: { ...VIEW, sections: VIEW.sections.map(s => (s === sessions ? { ...s, items: renamed } : s)) } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const row = JSON.stringify(await ui.find({ key: 'row-14' }))
+  expect(row).not.toContain('"Link"')
+  expect(row).toContain('Orion go-live')
+  await ui.unmount()
+})
+
+test('Know says when the devbox\'s sessions or goals can\'t be read, rather than that there is no work', async ($, on) => {
+  const work = { goals: [], sessions: [], idle: 0, unread: ['sessions', 'goals'] as ('sessions' | 'goals')[] }
+  engine(on, { doc: { ...VIEW, work } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const shown = (await ui.find({ key: 'work' }))?.text
+  expect(shown).toContain('The sessions and goals on the devbox can\'t be read.')
+  expect(shown).not.toContain('No goals')
   await ui.unmount()
 })
 

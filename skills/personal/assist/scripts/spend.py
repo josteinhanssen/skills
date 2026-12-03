@@ -130,7 +130,7 @@ def share(agenda: dict, session: str | None, start: datetime, end: datetime) -> 
     return {"usd": round(usd, 4), "percent": round(usd / price, 2) if price else None}
 
 
-def today(agenda: dict, now: datetime, tz: tzinfo, session: str | None) -> float | None:
+def record_today(agenda: dict, now: datetime, tz: tzinfo, session: str | None) -> float | None:
     """The percent of the weekly limit the assistant spent today, recorded in the agenda for the pane, or None until a
     percent is priced; until then the transcripts aren't read."""
     if not agenda["usage"].get("usdPerPercent"):
@@ -141,7 +141,7 @@ def today(agenda: dict, now: datetime, tz: tzinfo, session: str | None) -> float
     return percent
 
 
-def seen(agenda: dict, now: datetime, tz: tzinfo, cap: float) -> dict:
+def recorded_today(agenda: dict, now: datetime, tz: tzinfo, cap: float) -> dict:
     """What the last beat found the assistant spent today, as the pane draws it beside the cap. A record from an
     earlier day says nothing of today."""
     found = agenda["usage"].get("today") or {}

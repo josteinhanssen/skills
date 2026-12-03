@@ -201,26 +201,43 @@ class PaneWork(DevboxTestCase):
             "sessions": [{"name": "Polaris readiness", "repository": "/home/u/Dev/polaris", "status": "busy",
                           "link": PAGE}],
             "idle": 1,
+            "unread": [],
         })
 
-    def test_which_session_each_session_and_goal_is_in(self):
+    def homes(self, now: str = TODAY) -> dict:
+        return {item["title"]: item.get("home") for item in self.ok("view", now=now)["sections"][2]["items"]}
+
+    def test_a_session_or_goal_todo_carries_its_session_and_the_words_that_name_it(self):
         self.goal("prod-release", owner="work-1", q1=question("Promote test to prod?"))
-        self.session_file("work-1", os.getpid(), name="Jolstad memorial pages question", cwd="/home/u/Dev/mp",
-                          bridgeSessionId="session_01ABC")
-        self.session_file("work-2", os.getpid(), cwd="/home/u/Dev/unnamed")
-        self.assertEqual(self.ok("view")["homes"], {
-            "goal:prod-release": {"name": "Jolstad memorial pages question", "link": PAGE},
-            "session:work-1": {"name": "Jolstad memorial pages question", "link": PAGE},
-            "session:work-2": {"name": "unnamed", "link": None},
+        self.waiting(at("08:40"), bridgeSessionId="session_01ABC")
+        self.tick()
+        home = {"name": "Polaris readiness", "link": PAGE}
+        self.assertEqual(self.homes(), {
+            "Goal prod-release: Promote test to prod?": {**home, "lead": "Goal prod-release"},
+            WAITS: {**home, "lead": "Polaris readiness"},
         })
 
-    def test_an_unreadable_sessions_folder_leaves_the_work_empty(self):
+    def test_a_renamed_session_keeps_the_words_its_todo_was_made_with(self):
+        self.waiting(at("08:40"))
+        self.tick()
+        self.session_file("work-1", os.getpid(), status="waiting", waitingFor="input needed",
+                          statusUpdatedAt=millis(at("08:40")), name="Polaris go-live", cwd="/home/u/Dev/polaris")
+        self.assertEqual(self.homes(), {WAITS: {"name": "Polaris go-live", "link": None, "lead": "Polaris readiness"}})
+
+    def test_a_todo_whose_session_has_gone_carries_none(self):
+        self.goal("prod-release", owner="gone", q1=question("Promote test to prod?"))
+        self.tick()
+        self.assertEqual(self.homes(), {"Goal prod-release: Promote test to prod?": None})
+
+    def test_what_cant_be_read_is_said_not_shown_as_no_work(self):
+        file = self.goal("prod-release", owner="work-1")
+        file.write_text("{")
         self.sessions.chmod(0)
         try:
             view = self.ok("view")
         finally:
             self.sessions.chmod(0o755)
-        self.assertEqual((view["work"]["sessions"], view["homes"]), ([], {}))
+        self.assertEqual((view["work"]["sessions"], view["work"]["unread"]), ([], ["sessions", "goals"]))
 
 
 if __name__ == "__main__":

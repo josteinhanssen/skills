@@ -1,41 +1,42 @@
-// Dates for the pane's clock and month grid, all as `YYYY-MM-DD` wall-clock dates.
+// Dates, all as `YYYY-MM-DD` wall-clock dates: days apart, weekdays, ISO weeks, and the months of the grid.
 
-const DAY_MS = 86_400_000
+export const DAY_MS = 86_400_000
 const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
   'November', 'December']
 
-function dayNo(date: string): number {
+/** A date's number of days since 1970-01-01. */
+export function dayNumber(date: string): number {
   const [year = 0, month = 1, day = 1] = date.slice(0, 10).split('-').map(Number)
   return Date.UTC(year, month - 1, day) / DAY_MS
 }
 
-function dateOfNo(n: number): string {
-  return new Date(n * DAY_MS).toISOString().slice(0, 10)
+export function dateOf(day: number): string {
+  return new Date(day * DAY_MS).toISOString().slice(0, 10)
 }
 
 export function addDays(date: string, n: number): string {
-  return dateOfNo(dayNo(date) + n)
+  return dateOf(dayNumber(date) + n)
 }
 
 export function daysBetween(from: string, to: string): number {
-  return dayNo(to) - dayNo(from)
+  return dayNumber(to) - dayNumber(from)
 }
 
 /** Monday 0 to Sunday 6. */
 export function weekdayOf(date: string): number {
-  return (new Date(dayNo(date) * DAY_MS).getUTCDay() + 6) % 7
+  return (new Date(dayNumber(date) * DAY_MS).getUTCDay() + 6) % 7
 }
 
 export function isoWeek(date: string): number {
-  const thursday = dayNo(date) - weekdayOf(date) + 3
+  const thursday = dayNumber(date) - weekdayOf(date) + 3
   const year = new Date(thursday * DAY_MS).getUTCFullYear()
   return Math.floor((thursday - Date.UTC(year, 0, 1) / DAY_MS) / 7) + 1
 }
 
 /** `Thursday 3 December`. */
 export function longDate(date: string): string {
-  const weekday = WEEKDAYS_LONG[new Date(dayNo(date) * DAY_MS).getUTCDay()] ?? ''
+  const weekday = WEEKDAYS_LONG[new Date(dayNumber(date) * DAY_MS).getUTCDay()] ?? ''
   return `${weekday} ${Number(date.slice(8, 10))} ${MONTHS_LONG[Number(date.slice(5, 7)) - 1] ?? ''}`
 }
 

@@ -64,7 +64,7 @@ class IcsTest(unittest.TestCase):
 
 class WorkingDaysTest(unittest.TestCase):
     def setUp(self):
-        self.days = WorkingDays(holidays=lambda year: set(norway(year)), days_off={date(2026, 12, 4)})
+        self.days = WorkingDays(holidays=norway, days_off={date(2026, 12, 4)})
 
     def test_weekends_holidays_and_days_off(self):
         self.assertTrue(self.days.is_working(date(2026, 12, 3)))
@@ -81,7 +81,7 @@ class WorkingDaysTest(unittest.TestCase):
         self.assertEqual(self.days.previous(date(2026, 4, 7)), date(2026, 4, 1))
 
     def test_a_calendar_with_no_working_days_is_refused(self):
-        every_day = WorkingDays(holidays=lambda year: {date(year, 1, 1) + timedelta(days=n) for n in range(366)})
+        every_day = WorkingDays(holidays=lambda year: {date(year, 1, 1) + timedelta(days=n): "Holiday" for n in range(366)})
         with self.assertRaises(Refusal):
             every_day.add(date(2026, 1, 1), 1)
         with self.assertRaises(Refusal):

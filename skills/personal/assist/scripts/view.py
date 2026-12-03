@@ -4,11 +4,12 @@ Sections, in order: overdue to-dos; today's to-dos and events; sessions that wai
 heads-ups; and what is upcoming after today. Notes, links and snoozed items are lists of their own. `next` is the
 event in progress, or else the next one with a time of day.
 
-The pane adds what it draws beside the agenda (`pane`): the calendar around now with the events in its span, the
-current work, which session each session's and goal's to-do is in, and today's spend.
+The pane adds what it draws beside the agenda (`pane`): the span its month grid can show, with the events in it, the
+current work and today's spend. A session's or goal's to-do carries its session (`home`), as `home_of` gives it.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, tzinfo
 
 import items
@@ -21,7 +22,8 @@ NEWEST_FIRST = {"headsUps"}
 LOG_LENGTH = 20
 
 
-def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict, pane: dict | None = None) -> dict:
+def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict, pane: dict,
+          home_of: Callable[[dict], dict | None]) -> dict:
     placed: dict[str, list] = {name: [] for name in SECTIONS}
     lists: dict[str, list[dict]] = {name: [] for name in LISTS.values()}
     snoozed = []
@@ -34,7 +36,12 @@ def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict, pane: dict |
             spot = _place(item, now, tz)
             if spot:
                 placed[spot[0]].append((spot[1], items.numeric(item["id"]), item))
-    sections = [{"name": name, "items": _ordered(placed[name], name in NEWEST_FIRST)} for name in SECTIONS]
+    def housed(item: dict) -> dict:
+        home = home_of(item)
+        return {**item, "home": home} if home else item
+
+    sections = [{"name": name, "items": [housed(item) for item in _ordered(placed[name], name in NEWEST_FIRST)]}
+                for name in SECTIONS]
     sources = agenda["sources"]
     return {
         "now": now.isoformat(),
@@ -42,19 +49,19 @@ def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict, pane: dict |
         "next": _next_event(agenda, now, tz),
         "sections": sections,
         "counts": {**{s["name"]: len(s["items"]) for s in sections}, "snoozed": len(snoozed)},
-        "snoozed": _ordered(snoozed, False),
+        "snoozed": [housed(item) for item in _ordered(snoozed, False)],
         **{name: _newest_first(found, tz) for name, found in lists.items()},
         "watch": agenda["watch"],
         "sources": sources,
         "failing": sorted(name for name, state in sources.items() if not state["ok"]),
         "log": agenda["log"][::-1][:LOG_LENGTH],
-        **(pane or {}),
+        **pane,
     }
 
 
 def events_between(agenda: dict, tz: tzinfo, first: str, last: str) -> list[dict]:
-    """The open events that start from the day `first` to the day `last`, in time order, as the pane's calendar draws
-    them. `calendars` names the calendars each is in; an event the user entered is in none."""
+    """The open events that start from the day `first` to the day `last`, in time order, as the pane's month grid and
+    day draw them. `calendars` names the calendars each is in; an event the user entered is in none."""
     found = []
     for item in filter(items.is_open, agenda["items"].values()):
         if item["kind"] == "event" and first <= item["start"][:10] <= last:

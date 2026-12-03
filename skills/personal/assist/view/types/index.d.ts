@@ -25,6 +25,8 @@ export type Item = {
   url?: string
   text?: string
   snoozedUntil?: string
+  /** A session's or goal's to-do: the session it is in, and the words of its title that name it. */
+  home?: Home & { lead?: string }
 }
 
 export type SectionName = 'overdue' | 'today' | 'sessions' | 'asks' | 'waiting' | 'headsUps' | 'upcoming'
@@ -49,12 +51,10 @@ export type View = {
   failing: string[]
   /** Newest first. */
   log: LogEntry[]
-  /** What the pane draws beside the agenda. An agenda.py from before the pane's columns gives none of these. */
-  calendar?: Calendar
-  work?: Work
-  /** Which session each session's (`session:<id>`) and goal's (`goal:<slug>`) to-do is in. */
-  homes?: Record<string, Home>
-  spend?: Spend
+  /** What the pane draws beside the agenda. */
+  span: Span
+  work: Work
+  spend: Spend
 }
 
 /** An event in the calendar's span. `calendars` names the calendars it is in; one the user entered is in none. The
@@ -69,8 +69,8 @@ export type CalendarEvent = {
   related?: string
 }
 
-/** The span the pane's calendar covers, from the first of last month to the end of next month. */
-export type Calendar = {
+/** The span the pane's month grid can show, from the first of last month to the end of next month. */
+export type Span = {
   from: string
   to: string
   /** Public holidays by date, with their names. */
@@ -83,11 +83,13 @@ export type Calendar = {
 /** A session as the sidebar names it, and its page on claude.ai while Remote Control is on. */
 export type Home = { name: string; link: string | null }
 
-/** The current work: goals that aren't done, the sessions that are busy or waiting, and how many sit idle. */
+/** The current work: goals that aren't done, the sessions that are busy or waiting, how many sit idle, and what
+ *  couldn't be read. */
 export type Work = {
   goals: { slug: string; statement: string; state: 'waits' | 'running'; session: Home | null }[]
   sessions: { name: string; repository: string; status: string; link: string | null }[]
   idle: number
+  unread: ('sessions' | 'goals')[]
 }
 
 /** What the last beat found the assistant spent today, as a percent of the weekly limit, beside the daily cap. */

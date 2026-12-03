@@ -12,7 +12,7 @@ from pathlib import Path
 from errors import Refusal
 from settings import Settings
 from times import is_moment, iso, parse_when
-from workdays import COUNTRIES, WorkingDays, holiday_calendar
+from workdays import WorkingDays, holiday_calendar
 
 LONGEST_SPAN = 366
 
@@ -88,22 +88,17 @@ def _day(value: object, tz: tzinfo) -> date:
     return day
 
 
-def calendar(agenda: dict, now: datetime, settings: Settings, working: WorkingDays) -> dict:
-    """What the pane's calendar draws around now: the span from the first of last month to the end of next month, the
-    public holidays in it by name, the user's days off in it, and whether now is in working hours, in quiet hours, or
-    on a day off. A holiday from an ICS calendar has no name of its own here."""
+def span(now: datetime, settings: Settings, working: WorkingDays) -> dict:
+    """The span the pane's month grid can show around now, from the first of last month to the end of next month:
+    the holidays in it by name, the user's days off in it, and whether now is in working hours, in quiet hours, or on
+    a day off."""
     first = now.date().replace(day=1)
     start, end = _month(first, -1), _month(first, 2) - timedelta(days=1)
-    rules = COUNTRIES.get(settings.country) if settings.country else None
-    holidays = {}
-    for year in range(start.year, end.year + 1):
-        names = rules(year) if rules else {}
-        holidays.update({iso(day): names.get(day, "Holiday") for day in working.holidays(year) if start <= day <= end})
-    days_off = set(agenda["daysOff"]) | set(agenda["calendarOff"])
-    hours = ("dayOff" if iso(now.date()) in days_off
+    hours = ("dayOff" if working.is_day_off(now.date())
              else "working" if working_now(now, settings, working) else "quiet")
-    return {"from": iso(start), "to": iso(end), "holidays": dict(sorted(holidays.items())),
-            "daysOff": sorted(day for day in days_off if iso(start) <= day <= iso(end)), "hours": hours}
+    return {"from": iso(start), "to": iso(end),
+            "holidays": {iso(day): name for day, name in working.holidays_between(start, end).items()},
+            "daysOff": [iso(day) for day in working.days_off_between(start, end)], "hours": hours}
 
 
 def _month(first: date, months: int) -> date:

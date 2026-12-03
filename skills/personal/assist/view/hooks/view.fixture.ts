@@ -130,7 +130,12 @@ export const VIEW: View = {
               "source": "session",
               "ref": "sess-1@1"
             }
-          ]
+          ],
+          "home": {
+            "name": "Orion readiness",
+            "link": "https://claude.ai/code/session_01ORION",
+            "lead": "Orion readiness"
+          }
         },
         {
           "id": "15",
@@ -145,7 +150,12 @@ export const VIEW: View = {
               "source": "goal",
               "ref": "orion-ready/Q4@x"
             }
-          ]
+          ],
+          "home": {
+            "name": "Orion readiness",
+            "link": "https://claude.ai/code/session_01ORION",
+            "lead": "Goal orion-ready"
+          }
         }
       ]
     },
@@ -483,7 +493,7 @@ export const VIEW: View = {
       "what": "added"
     }
   ],
-  "calendar": {
+  "span": {
     "from": "2026-11-01",
     "to": "2027-01-31",
     "holidays": {
@@ -554,25 +564,8 @@ export const VIEW: View = {
         "link": null
       }
     ],
-    "idle": 1
-  },
-  "homes": {
-    "goal:orion-ready": {
-      "name": "Orion readiness",
-      "link": "https://claude.ai/code/session_01ORION"
-    },
-    "session:sess-1": {
-      "name": "Orion readiness",
-      "link": "https://claude.ai/code/session_01ORION"
-    },
-    "session:sess-2": {
-      "name": "Polaris release notes",
-      "link": null
-    },
-    "session:sess-3": {
-      "name": "Spike on the importer",
-      "link": null
-    }
+    "idle": 1,
+    "unread": []
   },
   "spend": {
     "percent": null,

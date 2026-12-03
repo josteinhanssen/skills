@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Item } from '../types'
-import { atOffset, capped, countdown, itemWhen, leadOf, momentsInWords, nextWords, snoozes } from './agenda'
+import { atOffset, capped, countdown, itemWhen, momentsInWords, nextWords, snoozes } from './agenda'
+import { dayMarks, dayRows, monthNotes, untimedDues } from './calendar'
 import { contextText, readingOf } from './context'
 import { readJot } from './jot'
 import { VIEW } from './view.fixture'
@@ -96,11 +97,31 @@ test('a log line says its times in words, and a long label is cut to fit', async
   expect(capped('A session with a very long name indeed', 12)).toBe('A session w…')
 })
 
-test('a session\'s to-do names its session by the words it starts with', async () => {
-  const item = VIEW.sections[0]!.items[0]!
-  const home = { name: 'Orion readiness', link: null }
-  const titled = (title: string, source: string) => ({ ...item, title, sources: [{ source, ref: 'x' }] })
-  expect(leadOf(titled('Goal orion-ready: PDF or JSON?', 'goal'), home)).toBe('Goal orion-ready')
-  expect(leadOf(titled('Orion readiness waits for you (input needed)', 'session'), home)).toBe('Orion readiness')
-  expect(leadOf(titled('unnamed waits for you (input needed)', 'session'), home)).toBe('unnamed')
+test('the grid dots a day exactly when the day lists something', async () => {
+  const todo = VIEW.sections[0]!.items[0]!
+  const view = {
+    ...VIEW,
+    span: { ...VIEW.span, events: [] },
+    sections: [],
+    notes: [],
+    links: [],
+    // Snoozed, its reminder waits; a reminder of today's that has gone out; a due today with no time, which Do lists.
+    snoozed: [{ ...todo, id: 's', due: undefined, remind: '2026-12-09T09:00:00+01:00' }],
+  }
+  const today = [{ ...todo, id: 'p', due: undefined, remind: '2026-12-02T09:00:00+01:00' }, { ...todo, id: 'u', due: '2026-12-02' }]
+  const later = [{ ...todo, id: 'd', due: '2026-12-10' }, { ...todo, id: 't', due: '2026-12-11T15:00:00+01:00' }]
+  const shown = { ...view, sections: [{ name: 'today' as const, items: [...today, ...later] }] }
+  expect(dayMarks(shown)).toEqual({ '2026-12-10': 'subtle', '2026-12-11': 'subtle' })
+  for (const date of ['2026-12-02', '2026-12-09']) {
+    expect([dayRows(shown, date), untimedDues(shown, date)]).toEqual([[], []])
+  }
+  expect(untimedDues(shown, '2026-12-10').map(item => item.id)).toEqual(['d'])
+  expect(dayRows(shown, '2026-12-11').map(row => row.title)).toEqual([`${todo.title} (due)`])
+})
+
+test('a month\'s line names its holidays and runs its days off together', async () => {
+  const span = { ...VIEW.span, holidays: { '2026-12-26': 'Boxing Day', '2026-12-25': 'Christmas Day' },
+    daysOff: ['2026-12-28', '2026-12-21', '2026-12-22', '2026-12-30', '2026-12-29', '2027-01-04'] }
+  expect(monthNotes(span, '2026-12')).toBe('25 Christmas Day · 26 Boxing Day · off 21–22, 28–30')
+  expect(monthNotes(span, '2026-11')).toBe('')
 })
