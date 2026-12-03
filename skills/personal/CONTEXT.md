@@ -13,7 +13,7 @@ Every open item the assistant keeps for the user, ordered by when it needs them.
 _Avoid_: inbox, to-do list, dashboard
 
 **Working day**:
-A day from Monday to Friday that is neither a public holiday in the user's holiday calendar nor a day off, one they marked or their calendar shows them out of office.
+A day from Monday to Friday that is neither a public holiday in the user's holiday calendar nor a day off, one they marked or their work calendar shows them out of office.
 _Avoid_: business day, weekday
 
 **Working hours**:
@@ -27,8 +27,12 @@ Something the user has to do, either done or not. It may have a due time and a r
 _Avoid_: task, action item
 
 **Event**:
-Something at a fixed time that the user attends, from their calendar or entered by them. It isn't done or undone; it passes.
+Something at a fixed time that the user attends, from one of their calendars or entered by them. It isn't done or undone; it passes.
 _Avoid_: meeting, appointment, planned item
+
+**Routine event**:
+An event that comes back on a schedule and asks nothing new of the user, such as a stand-up, lunch or a focus block. Not every recurring event is routine.
+_Avoid_: recurring meeting, low priority
 
 **Reminder**:
 A time set on a to-do or an event at which the assistant tells the user about it. It is never an item of its own.
@@ -53,15 +57,23 @@ _Avoid_: bookmark, resource
 ## Sources
 
 **Source**:
-A place the assistant reads for what needs the user: Slack, Linear, Outlook mail, Outlook calendar, and the user's other Claude sessions on the devbox.
+A place the assistant reads for what needs the user: Slack, Linear, Outlook mail, the user's calendars, and the user's other Claude sessions on the devbox.
 _Avoid_: feed, integration, channel (a Slack word)
+
+**Calendar**:
+One of the user's calendars that the assistant reads, such as their work, personal or family business calendar, each with a short label. Their events are merged into one, and an event in two calendars is one event. The holiday calendar isn't one.
+_Avoid_: feed, ICS, subscription
+
+**Work calendar**:
+The calendar whose out-of-office days are the user's days off. Events in the other calendars show, but never make a day off.
+_Avoid_: main calendar, primary calendar
 
 **Current work**:
 What the assistant counts as the user's work right now: Linear issues assigned to them and in progress, the goals of their running goal sessions, the repositories of their active sessions, their notes, and topics they asked it to watch. A message is relevant when it touches the current work.
 _Avoid_: focus, context
 
 **Sweep**:
-One pass over the sources for what is new since the last pass. Fresh agents read Slack, Linear and Outlook and judge what they find; the heartbeat reads the devbox's sessions and goals itself. The assistant applies the result to the agenda in one step.
+One pass over the sources for what is new since the last pass. Fresh agents read Slack, Linear and Outlook mail and judge what they find, along with each new or changed event; the heartbeat reads the devbox's sessions and goals, and the user's calendars, itself. The assistant applies the result to the agenda in one step.
 _Avoid_: poll, scan, sync
 
 **Journal**:
@@ -93,8 +105,8 @@ _Avoid_: budget, quota
 ## The view
 
 **Pane**:
-The agenda drawn beside the assistant session, with what needs the user first and a button for each change they make most.
-_Avoid_: dashboard, panel, sidebar
+The agenda and the user's current work, drawn beside the assistant session with the time and a calendar, what needs the user first, and a button for each change they make most.
+_Avoid_: dashboard, second brain, panel, sidebar
 
 **Band**:
 One row above the prompt of every session on the devbox: whether the assistant runs, the next event, and what needs the user.
