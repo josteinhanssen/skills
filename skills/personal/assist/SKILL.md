@@ -22,7 +22,7 @@ description: Make this long-running session on the devbox the user's assistant. 
 
 ## Words
 
-The assistant's glossary is `skills/personal/CONTEXT.md` in the skills repository: assistant session, agenda, working day, to-do, event, reminder, waiting on, heads-up, note, link, source, current work, sweep, morning brief, heartbeat, quiet hours, push, daily cap, pane, band, jot. ADR 0008 records why the skill looks like this.
+The assistant's glossary is `skills/personal/CONTEXT.md` in the skills repository: assistant session, agenda, working day, working hours, to-do, event, reminder, waiting on, heads-up, note, link, source, current work, sweep, morning brief, heartbeat, quiet hours, push, daily cap, pane, band, jot. ADR 0008 records why the skill looks like this.
 
 ## Principles
 

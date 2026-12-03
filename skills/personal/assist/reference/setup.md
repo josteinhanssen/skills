@@ -1,12 +1,12 @@
 # assist setup
 
-Writes the assistant's settings and checks what it can read. Run it before the first `/assist`, and again when a connector is added or removed. `AGENDA config` prints the settings file's path, whether it exists, and the settings in effect.
+Writes the assistant's settings and checks what it can read. Run it before the first `/assist`, again when a connector is added or removed, and when the user wants to change a setting. `AGENDA config` prints the settings file's path, whether it exists, and the settings in effect.
 
 ## 1. The settings
 
-Find the machine's timezone first (`timedatectl show -p Timezone`, or `/etc/timezone`). Then ask the rest in one round of numbered questions, each with its default as the recommendation:
+Find the machine's timezone first (`timedatectl show -p Timezone`, or `/etc/timezone`). Then ask the rest in one round of numbered questions, each with its default as the recommendation. Each question says what the setting does, as below, and not only its value:
 
-- **Working hours**: 07:30 to 18:00. Sweeps run and pushes other than reminders go out only inside them, on working days.
+- **Working hours**: 07:30 to 18:00. These are the assistant's hours, not the hours the user works: on working days it sweeps the sources, and pushes anything but reminders, only inside them. The default runs half an hour to two hours past a usual 08:00–16:00 day, so the brief is ready before the user starts and the late afternoon's messages are still read. If the user's day is different, suggest half an hour either side of it.
 - **The morning brief**: 07:45. It must fall inside working hours, since it follows the day's first sweep.
 - **Holidays**: Norway's public holidays are built in and the default. For another country, the user gives an ICS file or URL of its public holidays; `"holidays": {"country": "NO", "ics": "<file or URL>"}` uses both.
 - **Sweep period**: 15 minutes. It divides the hour: 5, 6, 10, 12, 15, 20, 30 or 60.
