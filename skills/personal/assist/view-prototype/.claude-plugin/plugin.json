@@ -1,0 +1,1 @@
+{ "name": "assist-pane-prototype", "version": "0.1.0", "description": "PROTOTYPE, throw away: three layouts for the assist skill's agenda pane, on fixture data", "types": "./types/index.d.ts" }
