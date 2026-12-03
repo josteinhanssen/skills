@@ -44,6 +44,24 @@ The Slack sweep needs the user's member id, to find mentions, and the channel of
 2. Search for it with `slack_search_public_and_private`. The result's author is the user's member id (it starts with `U`), and its channel is the self-DM (it starts with `D`).
 3. Write both to `slack` in the settings.
 
-## 4. Check
+## 4. The view
 
-`AGENDA config` and `AGENDA clock` run without a refusal and show the settings the user chose. Tell the user, in a few lines, what the assistant will read and when it sweeps and briefs. Say that it runs best in the desktop app's Code tab on the devbox, on Sonnet, and that pushes reach their phone only while Remote Control is on for the assistant session; `/assist` asks about both.
+The view is a Claude Code mod in this skill's `view/` folder.
+
+- **The pane**, beside the assistant session (the right sidebar in the desktop app): the event in progress or the next one; a card with the first item that needs the user, its buttons and keys, and arrows to the next; the rest of today around a line for now; then every list of the agenda, each row with its buttons on hover; and the last changes. A press says what it did, with Undo.
+- **The band**, above the prompt of every session on the machine: whether the assistant runs, the next event, and what needs the user, with a button that opens the pane there.
+- **`/jot <words>`**, in any session: adds a to-do, or a note, link, waiting-on or heads-up with `note:`, `link:`, `waiting:` or `heads-up:` first. A to-do or waiting-on is marked in the agenda for the assistant session, which reads the words for a time at its next beat, and the view wakes it so that beat comes now. While no assistant runs, the jot waits in the agenda for the next one (`reference/assistant.md`, The view). **`/assist-view`** opens the pane in any session.
+
+It reads `agenda.py view` every 30 seconds while an assistant session holds the agenda, every 5 minutes before one does, and after each press. Done, dismiss, delete, snooze, wake and undo run `agenda.py` with no model turn; a draft goes to the assistant session as the user's words, and only its own pane offers one. When waking an item or undoing a close leaves a reminder that hasn't gone out, the view wakes the assistant session, so the reminder gets its wake. On a phone or a terminal, where nothing hovers, a row's `›` brings it into the card and its buttons.
+
+Offer it once; it's the user's choice. With their yes, on the devbox, add the installed skill's `view` folder to `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of `~/.claude/settings.json`, merged into what is there (several folders are separated by `:`):
+
+```json
+"env": { "CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/skills/pursue/view:~/.claude/skills/assist/view" }
+```
+
+Use the path the skill is installed at. The view runs the skill's own `scripts/agenda.py` with `python3`. Sessions started after the change load it. A terminal session watches the folder and reloads the view when a new version of the skill is installed; a session the desktop app hosts loads the new version when it next starts. On a machine with no agenda the band stays quiet.
+
+## 5. Check
+
+`AGENDA config` and `AGENDA clock` run without a refusal and show the settings the user chose. Tell the user, in a few lines, what the assistant will read and when it sweeps and briefs. Say that it runs best in the desktop app's Code tab on the devbox, on Sonnet, and that pushes reach their phone only while Remote Control is on for the assistant session; `/assist` asks about both. With the view installed, `claude plugin validate <the view folder>` passes, and `/assist-view` in a new session opens the pane.

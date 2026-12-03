@@ -1,0 +1,6 @@
+{
+  "name": "assist-view",
+  "version": "0.1.0",
+  "description": "The assistant's agenda beside the assistant session, a band above the prompt in every session, and /jot to add an item from any session.",
+  "types": "./types/index.d.ts"
+}

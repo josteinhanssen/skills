@@ -171,6 +171,49 @@ class Reminders(TickTestCase):
         self.assertEqual(self.tick()[1]["wake"], [{"at": at("09:10"), "cron": "10 9 2 12 *"}])
 
 
+class Jots(TickTestCase):
+    """What the user jots with the view's /jot goes to the assistant at its next beat, to read for a time."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure(sources=[])
+        self.beats("recurring", "c1")
+        self.ok("briefed")
+
+    def test_a_jot_is_handed_to_the_assistant_once_with_when_it_was_jotted(self):
+        todo = self.add("todo", "call Kari tomorrow at 10", "--jotted", now=at("23:50", "2026-12-01"))
+        code, doc = self.tick(at("09:05"))
+        self.assertEqual(code, 10)
+        self.assertEqual(doc["jots"], [{"id": todo, "kind": "todo", "title": "call Kari tomorrow at 10",
+                                        "jottedAt": at("23:50", "2026-12-01")}])
+        self.assertNotIn("jots", self.tick(at("09:06"))[1])
+
+    def test_a_long_jot_comes_with_its_words(self):
+        words = "ask Ola for the allowlist review before the demo on Thursday at 13"
+        waiting = self.add("waiting", "ask Ola for the allowlist review…", "--text", words, "--jotted")
+        self.assertEqual(self.tick(at("09:05"))[1]["jots"],
+                         [{"id": waiting, "kind": "waiting", "title": "ask Ola for the allowlist review…",
+                           "jottedAt": TODAY, "text": words}])
+
+    def test_a_jot_closed_before_the_beat_is_left_out(self):
+        todo = self.add("todo", "call Kari", "--jotted")
+        self.ok("done", todo)
+        self.assertNotIn("jots", self.tick(at("09:05"))[1])
+
+    def test_another_session_leaves_the_jots_for_the_assistant(self):
+        todo = self.add("todo", "call Kari at 14", "--jotted")
+        self.tick(session="other-2")
+        self.assertEqual([jot["id"] for jot in self.tick(at("09:05"))[1]["jots"]], [todo])
+
+    def test_a_jot_is_the_users_own(self):
+        self.assertIn("the user's own", self.refused("add", "todo", "Review OPS-42", "--jotted",
+                                                     "--source", "linear", "--ref", "OPS-42", "--link", LINK))
+
+    def test_only_a_todo_or_waiting_on_is_jotted(self):
+        for kind in ("note", "heads-up", "event"):
+            self.assertIn("to-do or waiting-on", self.refused("add", kind, "the freeze moved", "--jotted"))
+
+
 class Sweeps(TickTestCase):
     def setUp(self):
         super().setUp()

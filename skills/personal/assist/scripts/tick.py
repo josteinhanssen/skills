@@ -6,6 +6,7 @@ for the session, each part only when there is something:
 
     stop       this session isn't the assistant: delete its heartbeat and wakes, and nothing else
     remind     reminders owed now, or within two minutes since a cron job may fire early: push each, then `reminded`
+    jots       what the user jotted with the view's /jot since the last beat and hasn't closed: read each for a time
     push       sessions that began waiting on the user, outside quiet hours
     failing    the devbox's sessions or goals failed to read for the second time in a row: tell the user once
     sweep      the sources whose sweep is due, and `capped` when the assistant is over its daily cap
@@ -88,6 +89,9 @@ class _Beat:
         owed = upkeep.due(self.agenda, self.now, tz, LEAD)
         if owed:
             out["remind"] = owed
+        jots = self._jots()
+        if jots:
+            out["jots"] = jots
         waiting = [self.agenda["items"][i]["title"] for i in from_devbox["added"]
                    if items.has_source(self.agenda["items"][i], ("session",))]
         if waiting and not day["quiet"]:
@@ -111,6 +115,14 @@ class _Beat:
     @property
     def period(self) -> timedelta:
         return timedelta(minutes=self.settings.sweep_minutes)
+
+    def _jots(self) -> list[dict]:
+        """The open items the user jotted since the last beat, each handed to the session once."""
+        jotted, self.agenda["jots"] = self.agenda["jots"], []
+        found = [self.agenda["items"].get(item_id) for item_id in jotted]
+        return [{"id": item["id"], "kind": item["kind"], "title": item["title"], "jottedAt": item["createdAt"],
+                 **({"text": item["text"]} if "text" in item else {})}
+                for item in found if item and items.is_open(item)]
 
     def _held(self) -> dict:
         """This session's recorded heartbeat, or {} when it has none."""
