@@ -120,7 +120,7 @@ class _Beat:
         """The open items the user jotted since the last beat, each handed to the session once."""
         jotted, self.agenda["jots"] = self.agenda["jots"], []
         found = [self.agenda["items"].get(item_id) for item_id in jotted]
-        return [{"id": item["id"], "kind": item["kind"], "title": item["title"],
+        return [{"id": item["id"], "kind": item["kind"], "title": item["title"], "jottedAt": item["createdAt"],
                  **({"text": item["text"]} if "text" in item else {})}
                 for item in found if item and items.is_open(item)]
 

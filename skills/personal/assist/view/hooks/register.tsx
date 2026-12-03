@@ -21,6 +21,8 @@ const POLL_MS = 30_000
 /** Before any session has claimed the agenda there is little to show, so it is read less often. */
 const IDLE_POLL_MS = 300_000
 const REASON_CHARS = 300
+/** How long a press is remembered, so a double click runs it once. */
+const PRESS_SETTLE_MS = 2_000
 
 const view = atom({ plugin: 'assist-view', key: 'view' } as const, null, { shape: 'view-1' })
 const error = atom({ plugin: 'assist-view', key: 'error' } as const, null)
@@ -177,22 +179,22 @@ async function refreshOnce($: Engine): Promise<void> {
 // --- presses -----------------------------------------------------------------------------------------------------------
 
 let queue: Promise<void> = Promise.resolve()
-const queued = new Set<string>()
+const pressed = new Set<string>()
 
-/** Runs presses one after another. A press the same as one still queued or running is dropped, so a double click
- *  changes the agenda once and a press on another row waits its turn. */
-function inTurn(key: string, work: () => Promise<void>): Promise<void> {
-  if (queued.has(key)) {
+/** Runs presses one after another. A press the same as one still queued or running, or done within the last two
+ *  seconds, is dropped, so a double click changes the agenda or asks once and a press on another row waits its turn. */
+function inTurn($: Engine, key: string, work: () => Promise<void>): Promise<void> {
+  if (pressed.has(key)) {
     return Promise.resolve()
   }
-  queued.add(key)
-  const run = queue.then(work).finally(() => queued.delete(key))
+  pressed.add(key)
+  const run = queue.then(work).finally(() => void $.clock.after(PRESS_SETTLE_MS, () => void pressed.delete(key)))
   queue = run.catch(() => undefined)
   return run
 }
 
 function runChange($: Engine, args: AgendaArgs, done: Outcome): Promise<void> {
-  return inTurn(args.join('\u0000'), async () => {
+  return inTurn($, args.join('\u0000'), async () => {
     const ran = await agenda($, args)
     await update($, outcome, () => (ran.ok ? done : { text: ran.reason, isRefusal: true, undo: null }))
     await refresh($)
@@ -210,7 +212,7 @@ async function holdsReminderToGive($: Engine, id: string | undefined): Promise<b
 }
 
 function ask($: Engine, words: string): Promise<void> {
-  return inTurn(`ask\u0000${words}`, async () => {
+  return inTurn($, `ask\u0000${words}`, async () => {
     await update($, outcome, () => ({ text: `Asked the assistant: ${words}`, isRefusal: false, undo: null }))
     void $.prompt.submit({ text: words, asUser: true })
   })

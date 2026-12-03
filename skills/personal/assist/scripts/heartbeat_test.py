@@ -180,11 +180,12 @@ class Jots(TickTestCase):
         self.beats("recurring", "c1")
         self.ok("briefed")
 
-    def test_a_jot_is_handed_to_the_assistant_once(self):
-        todo = self.add("todo", "call Kari tomorrow at 10", "--jotted")
+    def test_a_jot_is_handed_to_the_assistant_once_with_when_it_was_jotted(self):
+        todo = self.add("todo", "call Kari tomorrow at 10", "--jotted", now=at("23:50", "2026-12-01"))
         code, doc = self.tick(at("09:05"))
         self.assertEqual(code, 10)
-        self.assertEqual(doc["jots"], [{"id": todo, "kind": "todo", "title": "call Kari tomorrow at 10"}])
+        self.assertEqual(doc["jots"], [{"id": todo, "kind": "todo", "title": "call Kari tomorrow at 10",
+                                        "jottedAt": at("23:50", "2026-12-01")}])
         self.assertNotIn("jots", self.tick(at("09:06"))[1])
 
     def test_a_long_jot_comes_with_its_words(self):
@@ -192,7 +193,7 @@ class Jots(TickTestCase):
         waiting = self.add("waiting", "ask Ola for the allowlist review…", "--text", words, "--jotted")
         self.assertEqual(self.tick(at("09:05"))[1]["jots"],
                          [{"id": waiting, "kind": "waiting", "title": "ask Ola for the allowlist review…",
-                           "text": words}])
+                           "jottedAt": TODAY, "text": words}])
 
     def test_a_jot_closed_before_the_beat_is_left_out(self):
         todo = self.add("todo", "call Kari", "--jotted")
@@ -207,6 +208,10 @@ class Jots(TickTestCase):
     def test_a_jot_is_the_users_own(self):
         self.assertIn("the user's own", self.refused("add", "todo", "Review OPS-42", "--jotted",
                                                      "--source", "linear", "--ref", "OPS-42", "--link", LINK))
+
+    def test_only_a_todo_or_waiting_on_is_jotted(self):
+        for kind in ("note", "heads-up", "event"):
+            self.assertIn("to-do or waiting-on", self.refused("add", kind, "the freeze moved", "--jotted"))
 
 
 class Sweeps(TickTestCase):

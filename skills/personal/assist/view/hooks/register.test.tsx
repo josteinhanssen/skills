@@ -167,6 +167,7 @@ test('a row\'s buttons show on hover where there is a pointer; elsewhere its ›
     expect(await ui.find({ type: 'Text', text: 'OPS-142: live test orders for Contoso' })).toBeDefined()
     await ui.press({ key: 'card-done' })
     await ui.unmount()
+    await seen.clock.advance(2_000)
   }
   expect(changes(seen)).toEqual([['done', '12'], ['done', '12']])
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -193,12 +194,16 @@ test('a press runs agenda.py, says what it did, and can be undone', async ($, on
   await ui.unmount()
 })
 
-test('a double press changes the agenda once', async ($, on) => {
+test('a double press changes the agenda once, and the same press two seconds on runs again', async ($, on) => {
   const seen = engine(on)
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await Promise.all([ui.press({ key: 'card-done' }), ui.press({ key: 'card-done' })])
+  await ui.press({ key: 'card-done' })
   expect(changes(seen)).toEqual([['done', '1']])
+  await seen.clock.advance(2_000)
+  await ui.press({ key: 'card-done' })
+  expect(changes(seen)).toEqual([['done', '1'], ['done', '1']])
   await ui.unmount()
 })
 
@@ -316,7 +321,7 @@ test('from another session, the wake goes to the assistant as a message', async 
   await ui.unmount()
 })
 
-test('a change that leaves no reminder to give wakes nobody', async ($, on) => {
+test('a snooze or a dismiss wakes nobody', async ($, on) => {
   const seen = engine(on, { doc: REMINDING })
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -327,12 +332,25 @@ test('a change that leaves no reminder to give wakes nobody', async ($, on) => {
   await ui.unmount()
 })
 
+test('waking an item whose reminder already went out wakes nobody', async ($, on) => {
+  const reminded = { ...REMINDING.snoozed[0]!, remindedAt: '2026-12-02T10:30:04+01:00' }
+  const seen = engine(on, { session: OTHER, doc: { ...REMINDING, snoozed: [reminded] } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'row-wake-2' })
+  await seen.clock.settle()
+  expect(changes(seen)).toEqual([['snooze', '2', 'none']])
+  expect(seen.sent).toEqual([])
+  await ui.unmount()
+})
+
 test('a double press on a draft asks once', async ($, on) => {
   const seen = engine(on)
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'show-11' })
-  await Promise.all([ui.press({ key: 'card-draft' }), ui.press({ key: 'card-draft' })])
+  await ui.press({ key: 'card-draft' })
+  await ui.press({ key: 'card-draft' })
   expect(seen.prompts).toHaveLength(1)
   await ui.unmount()
 })

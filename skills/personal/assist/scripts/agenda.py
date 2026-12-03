@@ -78,6 +78,8 @@ def _add(args, config, now):
     refs = (SourceRef.of(args.source, args.ref, args.link),) if args.source or args.ref or args.link else ()
     if args.jotted and refs:
         raise Refusal("a jot is the user's own, from no source")
+    if args.jotted and args.kind not in ("todo", "waiting"):
+        raise Refusal("only a to-do or waiting-on is jotted to be read for a time")
     with _changing() as agenda:
         added = items.add(agenda, now, config.timezone, args.kind, args.title, refs, **_fields(args))
         if args.jotted:
