@@ -1,13 +1,18 @@
-"""Reading a published calendar: the events of an ICS feed in a window of time, with repeats expanded (repeats.py).
+"""Reading a published calendar: the events of its iCalendar text in a window of time, with repeats expanded
+(repeats.py).
 
-`read` returns each occurrence that overlaps the window, in the user's timezone. An event's id is its UID; an
-occurrence of a repeat adds "/" and its original start (a date, or a UTC time), so an occurrence that moved keeps its
-id. Cancelled events and occurrences are left out. A TZID may name an IANA zone, a Windows zone as Outlook writes
-them, or a zone the feed defines itself; a time with none is in the user's timezone. An event that can't be read is
-left out and counted in `unread`, and so is the rest of a repeat whose rule can't be read: its first occurrence stays.
+`read` returns each occurrence that overlaps the window, in the user's timezone. An event's id is its UID, or for one
+without a UID a digest of its start and title; an occurrence of a repeat adds "/" and its original start (a date for
+an all-day repeat, else a UTC time), so an occurrence that moved keeps its id. A skipped or moved day given as a date
+for a timed repeat, or as a time for an all-day one, still finds its occurrence. Cancelled events and occurrences are
+left out, and a cancelled series takes its moved occurrences with it. A TZID may name an IANA zone, a Windows zone as
+Outlook writes them, or a zone the calendar defines itself; a time with none, or with a zone none of these knows, is
+in the user's timezone. An event that can't be read is left out and counted in `unread`, and so is the rest of a
+repeat whose rule can't be read: its first occurrence stays.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
@@ -15,6 +20,7 @@ from typing import Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import repeats
+from times import overlaps
 from windows_zones import WINDOWS_ZONES
 
 NO_TITLE = "(no title)"
@@ -39,12 +45,13 @@ class Occurrence:
 
 
 @dataclass(frozen=True)
-class Feed:
+class Contents:
+    """What a calendar holds in a window: its occurrences, and how many events it couldn't read."""
     events: list[Occurrence]
     unread: int
 
 
-def read(text: str, tz: tzinfo, first: datetime, last: datetime) -> Feed:
+def read(text: str, tz: tzinfo, first: datetime, last: datetime) -> Contents:
     """The occurrences that overlap the window from `first` up to `last`, in order of start."""
     calendars = [c for c in _components(text).children if c.name == "VCALENDAR"]
     if not calendars:
@@ -58,12 +65,12 @@ def read(text: str, tz: tzinfo, first: datetime, last: datetime) -> Feed:
                 reader.take(component)
         found += reader.occurrences()
         unread += reader.unread
-    inside = [o for o in found if o.start < last and (o.end > first if o.end > o.start else o.start >= first)]
-    return Feed(sorted(inside, key=lambda o: (o.start, o.id)), unread)
+    inside = [o for o in found if overlaps(o.start, o.end, first, last)]
+    return Contents(sorted(inside, key=lambda o: (o.start, o.id)), unread)
 
 
 def unfolded(text: str) -> list[str]:
-    """The feed's content lines, with each line folded onto the next ones joined again."""
+    """A calendar's content lines, with each line folded onto the next ones joined again."""
     lines: list[str] = []
     for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if raw[:1] in (" ", "\t") and lines:
@@ -153,7 +160,8 @@ class _Zones:
             return self._default
         if tzid not in self._known:
             name = tzid.strip().strip('"').lstrip("/")
-            self._known[tzid] = (_iana(name) or _iana(WINDOWS_ZONES.get(name)) or _FeedZone.of(self._defined.get(tzid))
+            self._known[tzid] = (_iana(name) or _iana(WINDOWS_ZONES.get(name))
+                                 or _DefinedZone.of(self._defined.get(tzid))
                                  or self._default)
         return self._known[tzid]
 
@@ -167,8 +175,8 @@ def _iana(name: str | None) -> tzinfo | None:
         return None
 
 
-class _FeedZone(tzinfo):
-    """A zone the feed defines in a VTIMEZONE, as Outlook does for a "Customized Time Zone": its STANDARD and
+class _DefinedZone(tzinfo):
+    """A zone the calendar defines in a VTIMEZONE, as Outlook does for a "Customized Time Zone": its STANDARD and
     DAYLIGHT parts each give an offset from their onsets on. Converting into it is a guess within hours of a change,
     which only an UNTIL that falls there would notice."""
 
@@ -178,7 +186,7 @@ class _FeedZone(tzinfo):
         self._onsets: dict[int, list[tuple[datetime, timedelta]]] = {}
 
     @classmethod
-    def of(cls, zone: _Component | None) -> _FeedZone | None:
+    def of(cls, zone: _Component | None) -> _DefinedZone | None:
         if zone is None:
             return None
         parts = []
@@ -224,7 +232,7 @@ class _Event:
     cancelled: bool
     out_of_office: bool
     rule: str | None
-    excluded: frozenset[str]
+    excluded: tuple[date, ...]  # EXDATE's days or times, as written
 
     @property
     def all_day(self) -> bool:
@@ -237,7 +245,7 @@ class _Reader:
     def __init__(self, zones: _Zones, tz: tzinfo, first: datetime, last: datetime):
         self.zones, self.tz, self.first, self.last = zones, tz, first, last
         self.masters: dict[str, _Event] = {}
-        self.moved: dict[str, dict[str, _Event]] = {}
+        self.moved: dict[str, list[tuple[date, _Event]]] = {}  # by UID: each occurrence's RECURRENCE-ID and event
         self.unread = 0
 
     def take(self, component: _Component) -> None:
@@ -245,7 +253,7 @@ class _Reader:
             event = self._event(component)
             recurrence = component.get("RECURRENCE-ID")
             if recurrence:
-                self.moved.setdefault(event.uid, {})[_key(self._when(recurrence))] = event
+                self.moved.setdefault(event.uid, []).append((self._when(recurrence), event))
             else:
                 self.masters.setdefault(event.uid, event)
         except (ValueError, TypeError):
@@ -254,21 +262,24 @@ class _Reader:
     def occurrences(self) -> list[Occurrence]:
         found = []
         for uid, master in self.masters.items():
+            moved = self.moved.pop(uid, [])
             if master.cancelled:
                 continue
-            moved = self.moved.pop(uid, {})
             if not master.rule:
                 found.append(self._occurrence(master, master.start, uid, None))
                 continue
+            excluded = {_key(day, master.all_day) for day in master.excluded}
+            replaced = {_key(original, master.all_day): event for original, event in moved}
             for start in self._starts(master):
-                if _key(start) not in master.excluded and _key(start) not in moved and not (
-                        isinstance(start, datetime) and start.date().isoformat() in master.excluded):
-                    found.append(self._occurrence(master, start, f"{uid}/{_key(start)}", uid))
+                key = _key(start, master.all_day)
+                known_as = {key, start.date().isoformat() if isinstance(start, datetime) else key}
+                if not known_as & (excluded | set(replaced)):
+                    found.append(self._occurrence(master, start, f"{uid}/{key}", uid))
             found += [self._occurrence(event, event.start, f"{uid}/{key}", uid)
-                      for key, event in moved.items() if not event.cancelled]
-        for uid, moved in self.moved.items():  # moved occurrences of a series the feed doesn't hold
-            found += [self._occurrence(event, event.start, f"{uid}/{key}", uid)
-                      for key, event in moved.items() if not event.cancelled]
+                      for key, event in replaced.items() if not event.cancelled]
+        for uid, moved in self.moved.items():  # moved occurrences of a series the calendar doesn't hold
+            found += [self._occurrence(event, event.start, f"{uid}/{_key(original, event.all_day)}", uid)
+                      for original, event in moved if not event.cancelled]
         return found
 
     def _starts(self, master: _Event) -> Iterator[date]:
@@ -311,9 +322,11 @@ class _Reader:
                           event.all_day, event.out_of_office)
 
     def _event(self, component: _Component) -> _Event:
-        uid, start_line = component.text("UID"), component.get("DTSTART")
-        if not uid or not start_line:
-            raise ValueError("an event needs a UID and a DTSTART")
+        start_line = component.get("DTSTART")
+        if not start_line:
+            raise ValueError("an event needs a DTSTART")
+        uid = component.text("UID") or "no-uid-" + hashlib.sha256(
+            f"{start_line[1]}/{component.text('SUMMARY')}".encode()).hexdigest()[:16]
         start = self._when(start_line)
         end = self._when(component.get("DTEND")) if component.get("DTEND") else None
         if component.text("X-MICROSOFT-CDO-ALLDAYEVENT").upper() == "TRUE" and isinstance(start, datetime):
@@ -324,12 +337,12 @@ class _Reader:
             length = (timedelta(days=(end - start).days) if end is not None and not isinstance(end, datetime)
                       else _duration(component.text("DURATION")))
             length = max(length, timedelta(days=1))
-        excluded = {_key(self._when((params, value)))
-                    for params, values in component.every("EXDATE") for value in values.split(",") if value.strip()}
+        excluded = tuple(self._when((params, value)) for params, values in component.every("EXDATE")
+                         for value in values.split(",") if value.strip())
         return _Event(uid, _title(component.text("SUMMARY")), start, max(length, timedelta(0)),
                       component.text("STATUS").upper() == "CANCELLED",
                       component.text("X-MICROSOFT-CDO-BUSYSTATUS").upper() == "OOF",
-                      component.text("RRULE") or None, frozenset(excluded))
+                      component.text("RRULE") or None, excluded)
 
     def _when(self, line: tuple[dict[str, str], str]) -> date:
         """A DATE or DATE-TIME value: a date, or a datetime in UTC, its TZID's zone, or the user's timezone."""
@@ -343,11 +356,13 @@ class _Reader:
         return moment.replace(tzinfo=self.zones(params.get("TZID")))
 
 
-def _key(value: date) -> str:
-    """How an occurrence is known whatever zone names it: its date, or its start in UTC."""
-    if isinstance(value, datetime):
+def _key(value: date, all_day: bool) -> str:
+    """How an occurrence of a repeat is known whatever zone names it: its date for an all-day repeat, else its start
+    in UTC. A time named for an all-day repeat counts by its own date, and a date named for a timed one stays a
+    date, which finds the occurrence that starts on it."""
+    if isinstance(value, datetime) and not all_day:
         return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return value.isoformat()
+    return (value.date() if isinstance(value, datetime) else value).isoformat()
 
 
 def _title(text: str) -> str:

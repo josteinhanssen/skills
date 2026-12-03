@@ -10,11 +10,11 @@ import fcntl
 import json
 import os
 import sys
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+import files
 import journal
 from errors import Refusal
 
@@ -74,13 +74,4 @@ def _read(file: Path) -> dict:
 
 
 def _write(file: Path, agenda: dict) -> None:
-    handle, temporary = tempfile.mkstemp(dir=file.parent, prefix=".agenda-", suffix=".json")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            json.dump(agenda, out, ensure_ascii=False, indent=1)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, file)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    files.replace(file, json.dumps(agenda, ensure_ascii=False, indent=1))

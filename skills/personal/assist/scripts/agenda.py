@@ -130,7 +130,8 @@ def _apply(args, config, now):
 def _view(args, config, now):
     with _reading() as agenda:
         span = clock.span(now, config, _working(agenda, config))
-        span["events"] = view.events_between(agenda, config.timezone, span["from"], span["to"])
+        own = view.events_between(agenda, config.timezone, span["from"], span["to"])
+        span["events"] = calendars.grid_events(agenda, own, config.timezone, span["from"], span["to"])
         work, home_of = current_work.for_pane(agenda)
         pane = {"span": span, "work": work,
                 "spend": spend.recorded_today(agenda, now, config.timezone, config.cap_percent)}

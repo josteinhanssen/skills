@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for ics.py, reading a published calendar and expanding its repeats: python3 ics_test.py
 
-The feeds are written by hand in the shapes Outlook and iCloud publish. "Today" is Wednesday 2026-12-02 in Oslo, and
+The calendars are written by hand in the shapes Outlook and iCloud publish. "Today" is Wednesday 2026-12-02 in Oslo, and
 the window read runs from Thursday 26 November to the end of January.
 """
 from __future__ import annotations
@@ -83,7 +83,7 @@ def windows(when: str) -> str:
     return f";TZID=W. Europe Standard Time:{when}"
 
 
-def read(text: str, first: datetime = FIRST, last: datetime = LAST) -> ics.Feed:
+def read(text: str, first: datetime = FIRST, last: datetime = LAST) -> ics.Contents:
     return ics.read(text, OSLO, first, last)
 
 
@@ -181,6 +181,22 @@ class Outlook(unittest.TestCase):
                          (True, True, oslo("2026-12-28", "00:00"), oslo("2026-12-31", "00:00")))
         self.assertEqual((seminar.all_day, seminar.id), (True, "b"))
 
+    def test_an_all_day_repeat_skips_and_moves_days_written_as_midnight(self):
+        feed = outlook(f"UID:a\nSUMMARY:Gym\nRRULE:FREQ=WEEKLY;COUNT=3;BYDAY=MO\nX-MICROSOFT-CDO-ALLDAYEVENT:TRUE\n"
+                       f"DTSTART{windows('20261130T000000')}\nDTEND{windows('20261201T000000')}\n"
+                       f"EXDATE{windows('20261207T000000')}\n",
+                       f"UID:a\nRECURRENCE-ID{windows('20261214T000000')}\nSUMMARY:Gym\n"
+                       "DTSTART;VALUE=DATE:20261215\nDTEND;VALUE=DATE:20261216\n")
+        self.assertEqual([(e.id, e.start.date().isoformat()) for e in read(feed).events],
+                         [("a/2026-11-30", "2026-11-30"), ("a/2026-12-14", "2026-12-15")])
+
+    def test_a_cancelled_series_takes_its_moved_occurrences_with_it(self):
+        feed = icloud("UID:A1\nSUMMARY:Choir\nSTATUS:CANCELLED\nDTSTART;TZID=Europe/Oslo:20261204T100000\n"
+                      "RRULE:FREQ=WEEKLY\n",
+                      "UID:A1\nRECURRENCE-ID;TZID=Europe/Oslo:20261211T100000\nSUMMARY:Choir\n"
+                      "DTSTART;TZID=Europe/Oslo:20261211T150000\n")
+        self.assertEqual(starts(feed), [])
+
     def test_a_zone_the_feed_defines_itself(self):
         feed = outlook("UID:a\nSUMMARY:Call with Boston\nDTSTART;TZID=Customized Time Zone:20261210T100000\n"
                        "DTEND;TZID=Customized Time Zone:20261210T110000\n",
@@ -274,6 +290,12 @@ class Reading(unittest.TestCase):
                            "RRULE:FREQ=HOURLY;COUNT=3\n",
                            "UID:A2\nSUMMARY:Broken\nDTSTART;TZID=Europe/Oslo:2026120\n"))
         self.assertEqual(([e.title for e in feed.events], feed.unread), (["Hourly"], 2))
+
+    def test_an_event_without_a_uid_is_known_by_its_start_and_title(self):
+        feed = icloud("SUMMARY:Lunch\nDTSTART;TZID=Europe/Oslo:20261207T113000\n")
+        [event] = read(feed).events
+        self.assertEqual(event.id, read(feed).events[0].id)
+        self.assertNotEqual(event.id, read(feed.replace("Lunch", "Dinner")).events[0].id)
 
     def test_what_isnt_a_calendar_is_refused(self):
         with self.assertRaises(ics.NotACalendar):

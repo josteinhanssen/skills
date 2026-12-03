@@ -72,6 +72,11 @@ def set_calendar_off(agenda: dict, tz: tzinfo, first: object, last: object, days
     agenda["calendarOff"] = sorted((set(agenda["calendarOff"]) - span) | given)
 
 
+def clear_calendar_off(agenda: dict) -> None:
+    """Drops every day off the calendar gave, once no calendar is read."""
+    agenda["calendarOff"] = []
+
+
 def _span(first: object, last: object, tz: tzinfo) -> set[str]:
     start, end = _day(first, tz), _day(last, tz)
     if end < start:

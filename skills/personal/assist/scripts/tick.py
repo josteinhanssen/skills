@@ -53,23 +53,27 @@ def tick(agenda: dict, now: datetime, settings: Settings, state: Path, session: 
         return {"stop": f"{assistant or 'no session'} is the assistant, not this session: delete this session's "
                         "assistant heartbeat and wakes (CronList, CronDelete), and run claim only if the user asks"}
     owner.beat(agenda, now, session)
-    read = _read(agenda, now, settings, state, session)
-    return _Beat(agenda, now, settings, clock.working_days(agenda, settings, state), session).run(read)
+    own = _own_sources(agenda, now, settings, state, session)
+    return _Beat(agenda, now, settings, clock.working_days(agenda, settings, state), session).run(own)
 
 
-def _read(agenda: dict, now: datetime, settings: Settings, state: Path, session: str) -> dict:
+def _own_sources(agenda: dict, now: datetime, settings: Settings, state: Path, session: str) -> dict:
     """Takes in the sources the heartbeat reads itself: the devbox's sessions and goals, and the calendars' reading
-    when it is new. Returns the items added and the failed sources with their failures in a row. The working days
-    are counted after this, since the work calendar may have changed the days off."""
+    when it is new. Returns the items added, and `failing`: a line for each source, or calendar, that has now failed
+    twice in a row. The working days are counted after this, since the work calendar may have changed the days off."""
     tz = settings.timezone
-    results = [sweep.apply(agenda, now, tz, devbox.look(agenda, now, session))]
+    from_devbox = sweep.apply(agenda, now, tz, devbox.look(agenda, now, session))
+    added = list(from_devbox["added"])
+    failing = [f"{source}: {agenda['sources'][source]['error']}"
+               for source, failures in from_devbox["failed"].items() if failures == 2]
     reading = calendars.unapplied(agenda, state)
     if not settings.calendars:
         calendars.forget(agenda)
     elif reading:
-        results.append(calendars.apply(agenda, now, tz, reading))
-    return {"added": [item for result in results for item in result["added"]],
-            "failed": {source: n for result in results for source, n in result["failed"].items()}}
+        from_calendars = calendars.apply(agenda, now, tz, reading)
+        added += from_calendars["added"]
+        failing += from_calendars["failing"]
+    return {"added": added, "failing": failing}
 
 
 def record_heartbeat(agenda: dict, now: datetime, settings: Settings, session: str | None, kind: str,
@@ -98,7 +102,7 @@ class _Beat:
     working: WorkingDays
     session: str
 
-    def run(self, read: dict) -> dict:
+    def run(self, own: dict) -> dict:
         tz = self.settings.timezone
         day = clock.clock(self.agenda, self.now, self.settings, self.working)
         if self.agenda["prunedOn"] != iso(self.now.date()):
@@ -111,14 +115,12 @@ class _Beat:
         jots = self._jots()
         if jots:
             out["jots"] = jots
-        waiting = [self.agenda["items"][i]["title"] for i in read["added"]
+        waiting = [self.agenda["items"][i]["title"] for i in own["added"]
                    if items.has_source(self.agenda["items"][i], ("session",))]
         if waiting and not day["quiet"]:
             out["push"] = waiting
-        failing = [f"{source}: {self.agenda['sources'][source]['error']}"
-                   for source, failures in read["failed"].items() if failures == 2]
-        if failing:
-            out["failing"] = failing
+        if own["failing"]:
+            out["failing"] = own["failing"]
         if clock.working_now(self.now, self.settings, self.working):
             out.update(self._sweeps())
         if day["briefDue"]:

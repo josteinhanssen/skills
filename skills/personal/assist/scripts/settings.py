@@ -39,7 +39,7 @@ CLOCK_TIME = re.compile(r"^\d{2}:\d{2}$")
 CALENDAR_KEYS = {"label", "ics", "work"}
 CALENDAR_SHAPE = 'each calendar is {"label": "work", "ics": "<its published link>", "work": true}, with "work" ' \
                  'only on the one whose out-of-office days are your days off'
-LINK_SCHEMES = {"https": "https", "webcal": "https", "webcals": "https", "http": "http", "file": "file"}
+LINK_SCHEMES = {"https": "https", "webcal": "https", "webcals": "https", "file": "file"}  # never http: a link is secret
 
 
 @dataclass(frozen=True)
@@ -140,7 +140,8 @@ def _calendars(value: object) -> tuple[Calendar, ...]:
             raise Refusal(f"{where}: work is true or false")
         link = _link(entry["ics"])
         if link is None:
-            raise Refusal(f"{where}: ics is the calendar's published link, starting with https:// or webcal://")
+            raise Refusal(f"{where}: ics is the calendar's published link, starting with https:// or webcal:// "
+                          "(or file:// for a file on this machine)")
         if any(calendar.label == label.strip() for calendar in found):
             raise Refusal(f"{where}: another calendar has this label; give each its own")
         found.append(Calendar(label.strip(), link, work))
@@ -160,9 +161,10 @@ def _link(value: object) -> str | None:
 
 
 def _hidden(link: str) -> str:
-    """A link as the settings show it: its host, and the rest hidden."""
+    """A link as the settings show it: its host and port, and the rest hidden, a user and password among it."""
     parts = urlsplit(link)
-    return f"{parts.scheme}://{parts.netloc}/…"
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{parts.hostname or ''}{port}/…"
 
 
 def _slack(value: object) -> dict[str, str]:

@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import files
 
 PENDING = "journalPending"
 FILE = "journal.jsonl"
@@ -50,16 +51,7 @@ def write(directory: Path, entries: list[dict]) -> None:
 def _keep_since(file: Path, cutoff: datetime) -> None:
     kept = [line for line in file.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
             if _at(line) >= cutoff]
-    handle, temporary = tempfile.mkstemp(dir=file.parent, prefix=".journal-", suffix=".jsonl")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.writelines(kept)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, file)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    files.replace(file, "".join(kept))
 
 
 def _first_line(file: Path) -> str:

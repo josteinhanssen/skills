@@ -2,8 +2,8 @@
 """Tests for the user's calendars, which the heartbeat reads from published links: the settings, the merged copy a
 view reads, and the items and days off a tick makes of them.
 
-python3 calendars_test.py (testbase.py says how each test runs). The links are file URLs to feeds each test writes,
-in the shapes ics_test.py gives Outlook and iCloud, so no test reaches the network.
+python3 calendars_test.py (testbase.py says how each test runs). The links are file URLs to calendars each test
+writes, in the shapes ics_test.py gives Outlook and iCloud, so no test reaches the network.
 """
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ def off(day: str, uid: str = "evt-off") -> str:
 class CalendarTestCase(AgendaTestCase):
     def setUp(self):
         super().setUp()
-        self.feeds = self.root / "feeds"
-        self.feeds.mkdir()
+        self.published = self.root / "published"
+        self.published.mkdir()
         self.publish("work", REVIEW)
         self.publish("family", DINNER)
         self.read_from("work", "family")
@@ -45,11 +45,11 @@ class CalendarTestCase(AgendaTestCase):
         self.ok("briefed")
 
     def link(self, label: str) -> str:
-        return (self.feeds / f"{label}.ics").as_uri()
+        return (self.published / f"{label}.ics").as_uri()
 
     def publish(self, label: str, *events: str) -> None:
         shape = outlook if label == "work" else icloud
-        (self.feeds / f"{label}.ics").write_text(shape(*events), newline="")
+        (self.published / f"{label}.ics").write_text(shape(*events), newline="")
 
     def read_from(self, *labels: str, **settings) -> None:
         self.configure(sources=[], calendars=[{"label": label, "ics": self.link(label), **({"work": True}
@@ -119,6 +119,21 @@ class Items(CalendarTestCase):
         self.assertEqual(self.ok("view", now=at("09:15"))["sections"][6]["items"][1]["start"],
                          at("10:00", "2026-12-21"))
 
+    def test_an_event_moved_later_without_an_end_moves_its_item(self):
+        self.tick()
+        self.publish("work", f"UID:evt-review\nSUMMARY:Design review\nDTSTART{windows('20261203T150000')}\n")
+        self.tick(at("09:15"))
+        review = self.ok("view", now=at("09:15"))["sections"][6]["items"][0]
+        self.assertEqual((review["start"], review["end"]), (at("15:00", "2026-12-03"), at("16:00", "2026-12-03")))
+
+    def test_an_event_back_in_the_calendar_opens_its_item_again(self):
+        self.tick()
+        self.publish("work")
+        self.tick(at("09:15"))
+        self.publish("work", REVIEW)
+        self.tick(at("09:30"))
+        self.assertEqual(self.events(at("09:30")), ["Design review", "Dinner"])
+
     def test_an_event_that_left_the_calendar_closes_its_item(self):
         self.tick()
         self.publish("work")
@@ -151,7 +166,7 @@ class Items(CalendarTestCase):
 
 class Failures(CalendarTestCase):
     def test_a_calendar_that_cannot_be_read_closes_nothing_and_is_told_the_second_time(self):
-        (self.feeds / "family.ics").unlink()
+        (self.published / "family.ics").unlink()
         self.assertNotIn("failing", self.tick())
         self.publish("work")
         doc = self.tick(at("09:15"))
@@ -159,9 +174,32 @@ class Failures(CalendarTestCase):
         self.assertEqual(doc["failing"], ["calendar: family: No such file or directory"])
         self.assertEqual(self.ok("view", now=at("09:15"))["failing"], ["calendar"])
 
+    def test_two_calendars_failing_once_each_are_not_told(self):
+        (self.published / "work.ics").unlink()
+        self.tick()
+        self.publish("work", REVIEW)
+        (self.published / "family.ics").unlink()
+        self.assertNotIn("failing", self.tick(at("09:15")))
+        failing = self.tick(at("09:30"))["failing"]
+        self.assertEqual(len(failing), 1)
+        self.assertTrue(failing[0].startswith("calendar: family: No such file or directory; the copy read at "))
+
+    def test_a_reading_the_agenda_refuses_fails_without_stopping_the_beat(self):
+        self.tick()
+        file = self.root / "state" / "calendars.json"
+        reading = json.loads(file.read_text())
+        reading["readAt"] = at("09:01")
+        reading["events"].append({"id": "bad", "title": "Bad", "start": "soon", "end": "later", "allDay": False,
+                                  "labels": ["work"]})
+        file.write_text(json.dumps(reading))
+        self.tick(at("09:02"))
+        calendar = self.ok("view", now=at("09:02"))["sources"]["calendar"]
+        self.assertFalse(calendar["ok"])
+        self.assertIn("soon", calendar["error"])
+
     def test_the_last_good_copy_stands_in_when_a_fetch_fails(self):
         self.tick()
-        (self.feeds / "family.ics").unlink()
+        (self.published / "family.ics").unlink()
         self.publish("work")
         self.tick(at("09:15"))
         self.assertEqual(self.events(at("09:15")), ["Dinner"])
@@ -170,13 +208,13 @@ class Failures(CalendarTestCase):
         self.assertEqual([e["title"] for e in self.window("2026-12-05T00:00", "2026-12-06T00:00")], ["Dinner"])
 
     def test_what_isnt_a_calendar_is_a_failure(self):
-        (self.feeds / "family.ics").write_text("<html>Sign in</html>")
+        (self.published / "family.ics").write_text("<html>Sign in</html>")
         self.tick()
         self.assertEqual(self.ok("view")["sources"]["calendar"]["error"],
                          "family: what the link serves isn't a calendar")
 
     def test_a_reading_again_clears_the_failure(self):
-        (self.feeds / "family.ics").unlink()
+        (self.published / "family.ics").unlink()
         self.tick()
         self.publish("family", DINNER)
         self.tick(at("09:15"))
@@ -184,7 +222,7 @@ class Failures(CalendarTestCase):
 
 
     def test_calendars_taken_out_of_the_settings_leave_no_failure_or_days_off(self):
-        (self.feeds / "family.ics").unlink()
+        (self.published / "family.ics").unlink()
         self.publish("work", off("20261204"))
         self.tick()
         self.read_from()
@@ -222,7 +260,7 @@ class DaysOff(CalendarTestCase):
     def test_a_work_calendar_that_cannot_be_read_leaves_the_days_off(self):
         self.publish("work", off("20261204"))
         self.tick()
-        (self.feeds / "work.ics").unlink()
+        (self.published / "work.ics").unlink()
         (self.root / "state" / "calendars").rename(self.root / "copies-gone")
         self.tick(at("09:15"))
         self.assertFalse(self.ok("clock", now=at("09:00", "2026-12-04"))["workingDay"])
@@ -240,6 +278,21 @@ class Window(CalendarTestCase):
         [holiday] = self.window("2026-12-28T12:00", "2026-12-28T13:00")
         self.assertEqual((holiday["start"], holiday["end"], holiday["allDay"]), ("2026-12-28", "2026-12-28", True))
 
+    def test_the_pane_draws_each_event_once_with_its_calendars(self):
+        shared = "UID:shared-1\nSUMMARY:Board meeting\nDTSTART:20261204T120000Z\nDTEND:20261204T140000Z\n"
+        self.publish("work", REVIEW, LATER, shared)
+        self.publish("family", DINNER, shared)
+        self.tick()
+        self.add("event", "Dentist", "--start", at("08:00", "2026-12-07"))
+        view = self.ok("view")
+        events = view["span"]["events"]
+        self.assertEqual([(e["title"], e["calendars"]) for e in events], [
+            ("Design review", ["work"]), ("Board meeting", ["work", "family"]), ("Dinner", ["family"]),
+            ("Dentist", []), ("Year planning", ["work"])])
+        self.assertEqual(events[0]["id"], view["sections"][6]["items"][0]["id"])
+        self.assertEqual(events[-1], {"id": "evt-later", "title": "Year planning", "start": at("10:00", "2026-12-21"),
+                                      "calendars": ["work"]})
+
     def test_before_the_first_reading_there_is_nothing(self):
         self.assertEqual(self.window("2026-12-01T00:00", "2027-01-01T00:00"), [])
 
@@ -251,26 +304,28 @@ class Window(CalendarTestCase):
                                             {"label": "family", "ok": True, "events": 1}])
         self.assertEqual((doc["from"], doc["to"], doc["events"], doc["daysOff"]),
                          ("2026-11-01", "2027-01-31", 2, []))
-        self.assertNotIn(str(self.feeds), result.stdout)
+        self.assertNotIn(str(self.published), result.stdout)
 
 
 class Secrets(CalendarTestCase):
     def test_a_link_shows_only_its_host(self):
-        self.configure(calendars=[{"label": "personal", "ics": "webcal://p01-caldav.icloud.com/published/2/SECRET"}])
+        self.configure(calendars=[{"label": "personal", "ics": "webcal://p01-caldav.icloud.com/published/2/SECRET"},
+                                  {"label": "work", "ics": "https://me:SECRET@outlook.office365.com:443/owa/x.ics"}])
         result = self.run_agenda("config")
         self.assertNotIn("SECRET", result.stdout)
         self.assertEqual(json.loads(result.stdout)["settings"]["calendars"],
-                         [{"label": "personal", "ics": "https://p01-caldav.icloud.com/…"}])
+                         [{"label": "personal", "ics": "https://p01-caldav.icloud.com/…"},
+                          {"label": "work", "ics": "https://outlook.office365.com:443/…"}])
 
     def test_no_link_or_description_is_kept(self):
         self.publish("work", REVIEW.replace("SUMMARY", "DESCRIPTION:Bring the SECRET numbers\nSUMMARY"))
-        (self.feeds / "family.ics").unlink()
+        (self.published / "family.ics").unlink()
         self.tick()
         self.tick(at("09:15"))
         state = self.root / "state"
         for file in ("calendars.json", "agenda.json", "journal.jsonl"):
             text = (state / file).read_text()
-            self.assertNotIn(str(self.feeds), text, file)
+            self.assertNotIn(str(self.published), text, file)
             self.assertNotIn("SECRET", text, file)
 
     def test_bad_calendar_settings_are_refused_without_the_link(self):
@@ -281,6 +336,7 @@ class Secrets(CalendarTestCase):
                 ([{"label": "work", "ics": link}, {"label": "work", "ics": link}], "label"),
                 ([{"label": "work"}], "ics"),
                 ([{"label": "work", "ics": "ftp://example.com/SECRET.ics"}], "webcal"),
+                ([{"label": "work", "ics": "http://example.com/SECRET.ics"}], "webcal"),
                 ([{"label": "work", "ics": link, "owner": "me"}], "label")):
             self.configure(calendars=calendars_setting)
             refusal = self.refused("view")

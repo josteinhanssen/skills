@@ -63,3 +63,9 @@ def next_day(value: date) -> date:
 
 def iso(value: date) -> str:
     return value.isoformat()
+
+
+def overlaps(begins: datetime, ends: datetime, start: datetime, end: datetime) -> bool:
+    """Whether a span from `begins` to `ends` meets the time from `start` up to `end`. A span with no length meets it
+    when it falls inside."""
+    return begins < end and (ends > start if ends > begins else begins >= start)

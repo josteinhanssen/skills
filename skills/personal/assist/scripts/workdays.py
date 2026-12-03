@@ -4,22 +4,23 @@ Holidays come from built-in rules for a country (Norway), from an ICS calendar f
 """
 from __future__ import annotations
 
-import hashlib
-import os
 import time
-import urllib.request
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import cache
 from pathlib import Path
 from typing import Callable, Iterable
 
+import fetched
+import files
+import ics
 from errors import Refusal
-from ics import unfolded
 
 ICS_SCHEMES = ("http://", "https://", "file://")
 ICS_CACHE_SECONDS = 7 * 24 * 3600
 FETCH_TIMEOUT = 10
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+ONE_DAY = timedelta(days=1)
 
 
 def easter(year: int) -> date:
@@ -53,93 +54,35 @@ COUNTRIES: dict[str, Callable[[int], dict[date, str]]] = {"NO": norway}
 
 
 @dataclass(frozen=True)
-class YearlyDay:
-    """A day an RRULE:FREQ=YEARLY repeats, from its first year to its last (None: for ever)."""
-    first: date
-    last_year: int | None
-
-
-@dataclass(frozen=True)
 class IcsHolidays:
-    days: frozenset[date]
-    yearly: tuple[YearlyDay, ...] = ()
+    """The days the events of a holiday calendar cover, read a year at a time (ics.py)."""
+    text: str = ""
 
     def of_year(self, year: int) -> set[date]:
-        found = {day for day in self.days if day.year == year}
-        for rule in self.yearly:
-            if rule.first.year <= year and (rule.last_year is None or year <= rule.last_year):
-                try:
-                    found.add(rule.first.replace(year=year))
-                except ValueError:  # 29 February, in a year without one
-                    pass
-        return found
+        if not self.text:
+            return set()
+        first, last = datetime(year, 1, 1, tzinfo=timezone.utc), datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+        days = set()
+        for event in ics.read(self.text, timezone.utc, first, last).events:
+            day, after = event.start.date(), event.end.date() if event.all_day else event.start.date() + ONE_DAY
+            while day < after:
+                if day.year == year:
+                    days.add(day)
+                day += ONE_DAY
+        return days
 
 
 def parse_ics(text: str) -> IcsHolidays:
-    """The days an ICS calendar's events cover. An all-day event's DTEND is the day after its last.
-
-    Events that repeat by RRULE:FREQ=YEARLY on their own date are read; any other rule is refused, since a holiday
-    it would place can't be guessed.
-    """
-    days: set[date] = set()
-    yearly: list[YearlyDay] = []
-    in_event, start, end, rule = False, None, None, None
-    for line in unfolded(text):
-        name, _, value = line.partition(":")
-        key, value = name.split(";", 1)[0].strip().upper(), value.strip()
-        if key == "BEGIN" and value.upper() == "VEVENT":
-            in_event, start, end, rule = True, None, None, None
-        elif key == "END" and value.upper() == "VEVENT":
-            if start:
-                covered = _event_days(start, end)
-                if rule:
-                    last_year = _last_year(rule, min(covered))
-                    yearly += [YearlyDay(day, last_year) for day in sorted(covered)]
-                else:
-                    days |= covered
-            in_event = False
-        elif in_event and key == "DTSTART":
-            start = value
-        elif in_event and key == "DTEND":
-            end = value
-        elif in_event and key == "RRULE":
-            rule = value
-    return IcsHolidays(frozenset(days), tuple(yearly))
-
-
-def _last_year(rule: str, first: date) -> int | None:
+    """A holiday calendar, with its repeats expanded as for the user's calendars. A calendar that holds an event or a
+    rule this can't read is refused rather than guessed at."""
     try:
-        parts = dict(part.split("=", 1) for part in rule.upper().split(";") if part)
-    except ValueError:
-        parts = {}
-    same_date = {"BYMONTH": str(first.month), "BYMONTHDAY": str(first.day), "INTERVAL": "1"}
-    readable = parts.get("FREQ") == "YEARLY" and all(
-        key in ("FREQ", "UNTIL", "COUNT", "WKST") or same_date.get(key) == value for key, value in parts.items())
-    if not readable:
-        raise Refusal(f"the holiday calendar has a rule this can't read (RRULE:{rule}); "
+        unread = ics.read(text, timezone.utc, EPOCH, EPOCH).unread
+    except ics.NotACalendar:
+        raise Refusal("the holiday calendar isn't an ICS calendar") from None
+    if unread:
+        raise Refusal(f"the holiday calendar has {unread} event(s) this can't read; "
                       "use a calendar that lists each year's days")
-    if "COUNT" in parts:
-        return first.year + int(parts["COUNT"]) - 1
-    if "UNTIL" in parts:
-        until = _ics_date(parts["UNTIL"])
-        return until.year if (first.month, first.day) <= (until.month, until.day) else until.year - 1
-    return None
-
-
-def _ics_date(value: str) -> date:
-    try:
-        return date(int(value[0:4]), int(value[4:6]), int(value[6:8]))
-    except ValueError:
-        raise Refusal(f"the holiday calendar has a date it can't read: {value!r}") from None
-
-
-def _event_days(start: str, end: str | None) -> set[date]:
-    first = _ics_date(start)
-    all_day = len(start) == 8 and end is not None and len(end) == 8
-    if not all_day:
-        return {first}
-    after = _ics_date(end)
-    return {first + timedelta(days=n) for n in range(max(1, (after - first).days))}
+    return IcsHolidays(text)
 
 
 def ics_days(source: str, cache_dir: Path) -> IcsHolidays:
@@ -154,20 +97,17 @@ def ics_days(source: str, cache_dir: Path) -> IcsHolidays:
 
 
 def _fetched(url: str, cache_dir: Path) -> str:
-    cached = cache_dir / f"holidays-{hashlib.sha256(url.encode()).hexdigest()[:16]}.ics"
+    cached = fetched.copy_path(cache_dir, "holidays-", url)
     if cached.exists() and time.time() - cached.stat().st_mtime < ICS_CACHE_SECONDS:
         return cached.read_text(encoding="utf-8")
     try:
-        with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT) as response:
-            text = response.read().decode("utf-8")
+        text = fetched.fetch(url, FETCH_TIMEOUT)
     except (OSError, ValueError) as error:
         if cached.exists():
             return cached.read_text(encoding="utf-8")
-        raise Refusal(f"can't fetch the holiday calendar {url}: {error}") from None
+        raise Refusal(f"can't fetch the holiday calendar {url}: {fetched.why(error, url)}") from None
     cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    partial = cached.with_suffix(".part")
-    partial.write_text(text, encoding="utf-8")
-    os.replace(partial, cached)
+    files.replace(cached, text)
     return text
 
 
@@ -178,7 +118,7 @@ def holiday_calendar(country: str | None, ics: str | None, cache_dir: Path) -> C
 
     @cache
     def calendar() -> IcsHolidays:
-        return ics_days(ics, cache_dir) if ics else IcsHolidays(frozenset())
+        return ics_days(ics, cache_dir) if ics else IcsHolidays()
 
     @cache
     def of_year(year: int) -> dict[date, str]:

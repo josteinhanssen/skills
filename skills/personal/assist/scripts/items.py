@@ -267,6 +267,17 @@ def has_source(item: dict, sources: Collection[str]) -> bool:
     return any(s["source"] in sources for s in item["sources"])
 
 
+def refs(item: dict, source: str) -> list[str]:
+    """The refs an item holds from one source."""
+    return [s["ref"] for s in item["sources"] if s["source"] == source]
+
+
+def one_line(text: str) -> str:
+    """A source's text as a title: on one line, and cut to the title's limit."""
+    line = " ".join(text.split())
+    return line if len(line) <= TITLE_LIMIT else line[:TITLE_LIMIT - 1] + "…"
+
+
 def event_span(item: dict, tz: tzinfo) -> tuple[datetime, datetime]:
     """When an event starts and ends. An all-day event covers its days whole; one with no end lasts an hour."""
     start = parse_when(item["start"], tz)
