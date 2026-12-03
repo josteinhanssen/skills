@@ -76,8 +76,13 @@ def _session(args: argparse.Namespace) -> str | None:
 
 def _add(args, config, now):
     refs = (SourceRef.of(args.source, args.ref, args.link),) if args.source or args.ref or args.link else ()
+    if args.jotted and refs:
+        raise Refusal("a jot is the user's own, from no source")
     with _changing() as agenda:
-        return items.add(agenda, now, config.timezone, args.kind, args.title, refs, **_fields(args))
+        added = items.add(agenda, now, config.timezone, args.kind, args.title, refs, **_fields(args))
+        if args.jotted:
+            agenda["jots"].append(added["id"])
+        return added
 
 
 def _edit(args, config, now):
@@ -209,6 +214,9 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("title")
     item_fields(add, clearing=False)
     source_ref(add, required=False)
+    add.add_argument("--jotted", action="store_true",
+                     help="the user jotted it with the view's /jot: the next tick hands it to the assistant to read "
+                          "for a time")
 
     edit = command("edit", _edit, "change an item")
     edit.add_argument("id")

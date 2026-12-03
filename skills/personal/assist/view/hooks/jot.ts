@@ -8,8 +8,6 @@ export type Jot = {
   title: string
   url?: string
   text?: string
-  /** The words as jotted, spaces collapsed, for the assistant to read a time from. */
-  words: string
 }
 
 const PREFIXES: [RegExp, Kind][] = [
@@ -37,11 +35,11 @@ export function readJot(typed: string): Jot | null {
   const url = rest.match(URL)?.[0]
   if (url && (kind === 'link' || rest === url)) {
     const title = rest.replace(url, '').replace(/^[\s:–-]+|[\s:–-]+$/g, '') || url.replace(/^https?:\/\//, '')
-    return { kind: 'link', title: oneLine(title), url, words }
+    return { kind: 'link', title: oneLine(title), url }
   }
   if (!rest || kind === 'link') return null
   const title = oneLine(rest)
-  return { kind, title, ...(title !== rest ? { text: rest } : {}), words }
+  return { kind, title, ...(title !== rest ? { text: rest } : {}) }
 }
 
 /** Whether the assistant reads a jot of this kind for a due time or a reminder. */
@@ -49,12 +47,13 @@ export function mayHoldTime(kind: Kind): boolean {
   return kind === 'todo' || kind === 'waiting'
 }
 
-/** agenda.py's arguments for a jot. */
+/** agenda.py's arguments for a jot. A to-do or waiting-on is marked jotted, for the assistant's next beat. */
 export function jotArgs(jot: Jot): AgendaArgs {
   return [
     'add', jot.kind, jot.title,
     ...(jot.url ? ['--url', jot.url] : []),
     ...(jot.text ? ['--text', jot.text] : []),
+    ...(mayHoldTime(jot.kind) ? ['--jotted'] : []),
   ]
 }
 

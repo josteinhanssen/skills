@@ -18,6 +18,8 @@ export type Item = {
   sources: SourceRef[]
   due?: string
   remind?: string
+  /** When the reminder went out; absent while it is still to give. */
+  remindedAt?: string
   start?: string
   end?: string
   url?: string

@@ -7,7 +7,8 @@ import { VIEW } from './view.fixture'
 
 const ASSISTANT = 'assistant-1'
 const OTHER = 'other-1'
-const WAKE = 'assist wake: run AGENDA tick and act on what it prints (the assist skill\'s reference/assistant.md, Heartbeat).'
+/** The wake prompt, with agenda.py's path written out as the assistant's own wake jobs have it. */
+const WAKE = /^assist wake: run python3 \/\S+\/scripts\/agenda\.py tick and act on what it prints \(the assist skill's reference\/assistant\.md, Heartbeat\)\.$/
 
 const PANE = {
   plugin: 'assist-view',
@@ -70,12 +71,8 @@ type Setup = {
   isUnreadable?: boolean
   /** agenda.py isn't beside the view. */
   isMissing?: boolean
-  /** The ids `agenda.py due` lists. */
-  due?: string[]
   /** The assistant session doesn't take a message. */
   isDeaf?: boolean
-  /** What the plugin's store holds at the start. */
-  store?: Record<string, unknown>
 }
 
 /** Stands in for the engine: agenda.py answers `view` with the fixture, a change with `{}`, and `add` with id 22. */
@@ -88,7 +85,6 @@ function engine(on: On, setup: Setup = {}): Seen {
     opened: [],
     clock: mock.clock(on, { now: Date.parse(VIEW.now) }),
   }
-  mock.store(on, setup.store ?? {})
   const reply = (stdout: string, exitCode = 0, stderr = '') => ({
     value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
   })
@@ -113,7 +109,6 @@ function engine(on: On, setup: Setup = {}): Seen {
         ? reply('', 2, 'agenda: the agenda can\'t be read\n')
         : reply(JSON.stringify(setup.doc ?? VIEW))
     }
-    if (args[0] === 'due') return reply(JSON.stringify((setup.due ?? []).map(id => ({ id }))))
     if (setup.refuse) return reply('', 2, `${setup.refuse}\n`)
     return reply(args[0] === 'add' ? '{"id": "22", "merged": false}' : '{}')
   })
@@ -131,7 +126,7 @@ function engine(on: On, setup: Setup = {}): Seen {
 
 /** The runs that change the agenda, leaving out the reads. */
 function changes(seen: Seen): string[][] {
-  return seen.runs.filter(args => args[0] !== 'view' && args[0] !== 'due')
+  return seen.runs.filter(args => args[0] !== 'view')
 }
 
 function reads(seen: Seen): number {
@@ -293,37 +288,52 @@ test('another session\'s pane offers no drafts', async ($, on) => {
   await ui.unmount()
 })
 
-test('waking an item whose reminder is then due wakes the assistant session', async ($, on) => {
-  const here = engine(on, { due: ['2'] })
+/** The fixture with its snoozed item holding a reminder still to give. */
+const REMINDING: View = { ...VIEW, snoozed: [{ ...VIEW.snoozed[0]!, remind: '2026-12-02T10:30:00+01:00' }] }
+
+test('waking an item with a reminder still to give wakes the assistant session', async ($, on) => {
+  const here = engine(on, { doc: REMINDING })
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'row-wake-2' })
   await here.clock.settle()
-  expect(here.prompts).toEqual([WAKE])
+  expect(here.prompts).toHaveLength(1)
+  expect(here.prompts[0]).toMatch(WAKE)
   expect(here.asUser).toEqual([undefined])
   await ui.unmount()
 })
 
 test('from another session, the wake goes to the assistant as a message', async ($, on) => {
-  const other = engine(on, { session: OTHER, due: ['2'] })
+  const other = engine(on, { session: OTHER, doc: REMINDING })
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'row-wake-2' })
-  // Undoing a close can make a reminder due too; this one isn't.
+  // Undoing a close can leave a reminder to give too; this item has none.
   await ui.press({ key: 'card-done' })
   await ui.press({ key: 'undo' })
-  expect(other.sent).toEqual([{ to: ASSISTANT, text: WAKE }])
+  expect(other.sent.map(s => s.to)).toEqual([ASSISTANT])
+  expect(other.sent[0]?.text).toMatch(WAKE)
   await ui.unmount()
 })
 
-test('a change that can\'t make a reminder due wakes nobody', async ($, on) => {
-  const seen = engine(on, { due: ['1'] })
+test('a change that leaves no reminder to give wakes nobody', async ($, on) => {
+  const seen = engine(on, { doc: REMINDING })
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'card-snooze-hour' })
+  await ui.press({ key: 'row-dismiss-17' })
   await seen.clock.settle()
-  expect(seen.runs.filter(args => args[0] === 'due')).toEqual([])
   expect(seen.prompts).toEqual([])
+  await ui.unmount()
+})
+
+test('a double press on a draft asks once', async ($, on) => {
+  const seen = engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'show-11' })
+  await Promise.all([ui.press({ key: 'card-draft' }), ui.press({ key: 'card-draft' })])
+  expect(seen.prompts).toHaveLength(1)
   await ui.unmount()
 })
 
@@ -446,11 +456,11 @@ test('the band is quiet before any session has claimed the agenda', async ($, on
 
 // --- /jot --------------------------------------------------------------------------------------------------------------
 
-test('/jot adds the item at once, and a to-do or waiting-on goes to the assistant to read for a time', async ($, on) => {
+test('/jot adds the item at once, and wakes the assistant to read a to-do or waiting-on for a time', async ($, on) => {
   const seen = engine(on, { session: OTHER })
   await $.command.run(command('assist-view'))
   const timed = await $.command.run(command('jot', 'call Kari   tomorrow at 10'))
-  expect(timed.text).toBe('Jotted 22: call Kari tomorrow at 10. The assistant reads it for a time.')
+  expect(timed.text).toBe('Jotted 22: call Kari tomorrow at 10. The assistant reads it for a time now.')
   const note = await $.command.run(command('jot', 'note: the band could count down to the next meeting'))
   expect(note.text).toBe('Jotted 22: the band could count down to the next meeting.')
   await $.command.run(command('jot', 'link: Vendor docs https://vendor.example/docs'))
@@ -458,65 +468,47 @@ test('/jot adds the item at once, and a to-do or waiting-on goes to the assistan
   await $.command.run(command('jot', 'waiting on: Erik, the test data'))
   await $.command.run(command('jot', 'heads-up: the freeze moved to Monday'))
   expect(changes(seen)).toEqual([
-    ['add', 'todo', 'call Kari tomorrow at 10'],
+    ['add', 'todo', 'call Kari tomorrow at 10', '--jotted'],
     ['add', 'note', 'the band could count down to the next meeting'],
     ['add', 'link', 'Vendor docs', '--url', 'https://vendor.example/docs'],
     ['add', 'link', 'vendor.example/status', '--url', 'https://vendor.example/status'],
-    ['add', 'waiting', 'Erik, the test data'],
+    ['add', 'waiting', 'Erik, the test data', '--jotted'],
     ['add', 'heads-up', 'the freeze moved to Monday'],
   ])
   expect(seen.sent.map(s => s.to)).toEqual([ASSISTANT, ASSISTANT])
-  expect(seen.sent[0]?.text).toBe(
-    'assist jot: the user jotted item 22 in another session, in their words: "call Kari tomorrow at 10". ' +
-      'Set its time from them, if they name one (the assist skill\'s reference/assistant.md, The view).',
-  )
-  expect(seen.sent[1]?.text).toContain('in their words: "waiting on: Erik, the test data"')
+  for (const message of seen.sent) {
+    expect(message.text).toMatch(WAKE)
+  }
   expect(seen.prompts).toEqual([])
 })
 
-test('/jot in the assistant session asks it in the user\'s words', async ($, on) => {
+test('/jot in the assistant session wakes it in this session', async ($, on) => {
   const seen = engine(on)
   await $.command.run(command('assist-view'))
-  await $.command.run(command('jot', 'call Kari at 14'))
+  const jotted = await $.command.run(command('jot', 'call Kari at 14'))
+  expect(jotted.text).toBe('Jotted 22: call Kari at 14. The assistant reads it for a time now.')
   await seen.clock.settle()
-  expect(seen.prompts).toEqual(['I jotted item 22, "call Kari at 14". Set its time from my words, if they name one.'])
-  expect(seen.asUser).toEqual([true])
+  expect(seen.prompts).toHaveLength(1)
+  expect(seen.prompts[0]).toMatch(WAKE)
+  expect(seen.asUser).toEqual([undefined])
   expect(seen.sent).toEqual([])
 })
 
-test('/jot holds what no assistant can take, for the next assistant session', async ($, on) => {
+test('/jot leaves the jot for the next beat when no assistant runs or takes the wake', async ($, on) => {
   const down = engine(on, { session: OTHER, doc: { ...VIEW, assistant: { ...VIEW.assistant, up: false } } })
   await $.command.run(command('assist-view'))
   const late = await $.command.run(command('jot', 'call Kari at 14'))
-  expect(late.text).toBe('Jotted 22: call Kari at 14. No assistant is running; the next one reads it for a time.')
+  expect(late.text).toBe('Jotted 22: call Kari at 14. The assistant reads it for a time at its next beat.')
   expect(down.sent).toEqual([])
+  expect(changes(down)).toEqual([['add', 'todo', 'call Kari at 14', '--jotted']])
 })
 
-test('/jot holds what the assistant session doesn\'t take', async ($, on) => {
+test('/jot says when the assistant didn\'t take the wake', async ($, on) => {
   const deaf = engine(on, { session: OTHER, isDeaf: true })
   await $.command.run(command('assist-view'))
   const late = await $.command.run(command('jot', 'call Kari at 14'))
-  expect(late.text).toContain('No assistant is running; the next one reads it for a time.')
+  expect(late.text).toContain('at its next beat')
   expect(deaf.sent).toHaveLength(1)
-})
-
-test('the assistant session takes the held jots once', async ($, on) => {
-  const seen = engine(on, { store: { 'jot:22': 'call Kari at 14', 'jot:23': 'waiting: Ola by Friday' } })
-  await $.command.run(command('assist-view'))
-  await seen.clock.advance(30_000)
-  expect(seen.prompts).toEqual([
-    'I jotted these while you were away: item 22, "call Kari at 14"; item 23, "waiting: Ola by Friday". ' +
-      'Set their times from my words, where they name one.',
-  ])
-  expect(seen.asUser).toEqual([true])
-})
-
-test('another session leaves the held jots for the assistant', async ($, on) => {
-  const other = engine(on, { session: OTHER, store: { 'jot:22': 'call Kari at 14' } })
-  await $.command.run(command('assist-view'))
-  await other.clock.advance(30_000)
-  expect(other.prompts).toEqual([])
-  expect(other.sent).toEqual([])
 })
 
 test('/jot keeps long words as text and explains itself when it makes nothing', async ($, on) => {
