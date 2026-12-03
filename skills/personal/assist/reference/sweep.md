@@ -1,6 +1,6 @@
 # A sweep
 
-The tick names the sources whose sweep is due. Slack is read through search, which covers every channel the user can see; reading each channel would cost a call per channel on every sweep. Two fresh agents do the reading, so the session's context holds none of it: a Haiku reader that collects what is new, and a Sonnet judge that decides what becomes an item. They work in a folder that `agenda.py` makes for the sweep, and the session applies the result in one step.
+The tick names the sources whose sweep is due: Slack, Linear and Outlook mail. It reads the devbox's sessions and goals and the user's calendars itself. Slack is read through search, which covers every channel the user can see; reading each channel would cost a call per channel on every sweep. Two fresh agents do the reading, so the session's context holds none of it: a Haiku reader that collects what is new, and a Sonnet judge that decides what becomes an item. They work in a folder that `agenda.py` makes for the sweep, and the session applies the result in one step.
 
 1. `AGENDA sweep-input <sources>`. It prints `dir`, the sweep's folder, with `input.json` in it.
 2. Launch the reader: the Agent tool with `model: "haiku"`, description "assist sweep: read", and the reader's brief below with `DIR` and `AGENDA` filled in. Wait for its one-line reply.
@@ -19,7 +19,7 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 >
 > Write two files in `DIR`:
 >
-> - `result.json`: what needs no judgment, as `{"swept": {}, "add": [], "close": []}`, with `calendarOff` only when you read the calendar. In `swept`, each source you read is `{"ok": true, "readUpTo": "<the newest moment you read up to, ISO 8601>"}`; a source you couldn't read is `{"ok": false, "error": "<why, one line>"}`, and nothing else of it goes in the file.
+> - `result.json`: what needs no judgment, as `{"swept": {}, "add": [], "close": []}`. In `swept`, each source you read is `{"ok": true, "readUpTo": "<the newest moment you read up to, ISO 8601>"}`; a source you couldn't read is `{"ok": false, "error": "<why, one line>"}`, and nothing else of it goes in the file.
 > - `candidates.json`: `{"linear": ["<identifier> <title>", ...], "candidates": [...]}`. `linear` lists the Linear issues assigned to the user and in progress. Each candidate is `{"source", "ref", "link", "at", "from", "where", "why", "text"}`, where `text` is the first 400 characters of the message, cut, not summarized.
 >
 > Every item and candidate carries its `source`, `ref` and `link`. An entry in `add` is `{"kind", "title", "source", "ref", "link"}` plus `due`, or `start` and `end`, when it has them. A `close` is `{"source", "ref", "reason"}`, the reason one short line.
@@ -36,11 +36,6 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 > - Issues assigned to the user and in progress: list them in `linear`.
 > - Notifications since `since` where someone mentions the user or comments on their issue: candidates, `why: "linear"`.
 > - Each open item from Linear: close it when its issue is done or cancelled ("<identifier> is done"), or no longer assigned to the user ("<identifier> was reassigned").
->
-> **calendar** (the Microsoft 365 connector's calendar tools). A ref is the event's iCalUId, or its id; the link is its web link.
-> - Each event from `now` to 14 days ahead that the user hasn't declined and that isn't cancelled: add an event, its subject as the title, with `start` and `end` (an all-day event: dates, `end` its last day).
-> - `calendarOff`: `{"from": "<today>", "to": "<today + 14 days>", "days": [<each day the user's calendar shows them out of office all day>]}`.
-> - Each open item from the calendar that starts in those 14 days and isn't in the calendar any more: close it, "removed from your calendar".
 >
 > **mail** (the Microsoft 365 connector's mail search). A ref is the message id; the link is its web link, and a message without one is skipped.
 > - Messages to the user received since `since`, not from the user, and not newsletters, notifications or automated mail: candidates, `why: "mail"`, or `"mail cc"` when the user is only copied.

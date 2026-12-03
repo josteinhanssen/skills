@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from testbase import LINK, TODAY, AgendaTestCase, at  # noqa: E402
 
 EVERY_QUARTER = "4,19,34,49 * * * *"
-ALL_SOURCES = ["slack", "linear", "mail", "calendar"]
+ALL_SOURCES = ["slack", "linear", "mail"]
 
 
 class TickTestCase(AgendaTestCase):

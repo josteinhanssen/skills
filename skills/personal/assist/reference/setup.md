@@ -12,7 +12,7 @@ Find the machine's timezone first (`timedatectl show -p Timezone`, or `/etc/time
 - **Sweep period**: 15 minutes. It divides the hour: 5, 6, 10, 12, 15, 20, 30 or 60.
 - **Daily cap**: 3% of the weekly usage limit per working day. Past it, sweeps run once an hour.
 
-Write the file with the settings that differ from the defaults, plus `sources` (step 2) and `slack` (step 3). The file is JSON:
+Write the file with the settings that differ from the defaults, plus `sources` (step 2) and `slack` (step 4). The user adds `calendars` (step 3) themselves. The file is JSON:
 
 ```json
 {"sources": ["slack", "linear"], "slack": {"userId": "U01ABCDEF", "selfDm": "D01ABCDEF"}}
@@ -26,7 +26,7 @@ A source is swept only when it is in `sources` and the session has its connector
 |---|---|---|
 | `slack` | Slack | `slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`, `slack_send_message_draft` |
 | `linear` | Linear | `list_issues`, `get_notifications`, `list_comments` |
-| `mail`, `calendar` | Microsoft 365 | its mail search and calendar tools |
+| `mail` | Microsoft 365 | its mail search |
 
 Put each source whose connector is there in `sources`. For one that is missing, tell the user to connect it on claude.ai (Settings, Connectors) and start a new assistant session afterwards; a session loads its connectors when it starts.
 
@@ -34,9 +34,31 @@ Microsoft 365 needs two things only others can do, once:
 - the Claude organization's owner enables the connector for the organization;
 - a Global Administrator of the Microsoft tenant grants consent for it, even for reading. The administrator can do it without a Claude account; Anthropic's guide, [Set up the Microsoft 365 connector](https://support.claude.com/en/articles/12542951-set-up-the-microsoft-365-connector), has the steps.
 
-Until both are done, `mail` and `calendar` stay out of `sources`, and the assistant runs on Slack, Linear and the devbox.
+Until both are done, `mail` stays out of `sources`, and the assistant runs on Slack, Linear, the devbox and the calendars. The calendars never need the connector (step 3).
 
-## 3. The user's Slack ids
+## 3. The calendars
+
+The heartbeat reads the user's calendars itself, with no model, from links each calendar publishes as ICS (ADR 0009). It merges them, so an event in two calendars is one event with both labels. Events in the next 14 days become agenda items, and the pane's month grid reads every event from the first of last month to the end of next month. Only the **work calendar**'s all-day out-of-office days become days off.
+
+A published link is a secret: anyone who has it reads the calendar. So the user publishes each calendar and puts the links in the settings file themselves. Never ask for a link in the session, and never print, log or commit one; `AGENDA config` shows only a link's host.
+
+Tell the user how to publish each calendar:
+
+- **Outlook** (the work calendar, or another Microsoft 365 tenant's): Outlook on the web, Settings → Calendar → Shared calendars → Publish a calendar. Pick the calendar, choose **Can view titles and locations**, Publish, and copy the **ICS** link (not the HTML one).
+- **iCloud**: Calendar on the Mac, the calendar's Share (Control-click it in the list, Share Calendar…), tick **Public Calendar**, and copy the link it shows. A `webcal://` link is read as `https://`.
+
+Then they add one line per calendar to the settings file (`AGENDA config` prints its path), with a short label each and `"work": true` on the one whose out-of-office days are their days off:
+
+```json
+"calendars": [
+  {"label": "work", "ics": "<the Outlook ICS link>", "work": true},
+  {"label": "personal", "ics": "<the iCloud link>"}
+]
+```
+
+When they say it's done, `AGENDA calendars` reads every calendar at once and prints, for each label, whether it was read and how many events it holds from the first of last month to the end of next month, and the days off it found. A calendar that fails says why, by its label. The next beat takes the reading into the agenda. A link that stops working fails twice before the session says so, and the last copy it served stands in meanwhile. How soon a change in the calendar shows depends on how often Outlook or iCloud refreshes what the link serves, as well as on the sweep period.
+
+## 4. The user's Slack ids
 
 The Slack sweep needs the user's member id, to find mentions, and the channel of their direct messages to themselves, where they write notes to the assistant.
 
@@ -44,7 +66,7 @@ The Slack sweep needs the user's member id, to find mentions, and the channel of
 2. Search for it with `slack_search_public_and_private`. The result's author is the user's member id (it starts with `U`), and its channel is the self-DM (it starts with `D`).
 3. Write both to `slack` in the settings.
 
-## 4. The view
+## 5. The view
 
 The view is a Claude Code mod in this skill's `view/` folder.
 
@@ -62,6 +84,6 @@ Offer it once; it's the user's choice. With their yes, on the devbox, add the in
 
 Use the path the skill is installed at. The view runs the skill's own `scripts/agenda.py` with `python3`. Sessions started after the change load it. A terminal session watches the folder and reloads the view when a new version of the skill is installed; a session the desktop app hosts loads the new version when it next starts. On a machine with no agenda the band stays quiet.
 
-## 5. Check
+## 6. Check
 
-`AGENDA config` and `AGENDA clock` run without a refusal and show the settings the user chose. Tell the user, in a few lines, what the assistant will read and when it sweeps and briefs. Say that it runs best in the desktop app's Code tab on the devbox, on Sonnet, and that pushes reach their phone only while Remote Control is on for the assistant session; `/assist` asks about both. With the view installed, `claude plugin validate <the view folder>` passes, and `/assist-view` in a new session opens the pane.
+`AGENDA config` and `AGENDA clock` run without a refusal and show the settings the user chose, and `AGENDA calendars` reads each calendar the user added. Tell the user, in a few lines, what the assistant will read and when it sweeps and briefs. Say that it runs best in the desktop app's Code tab on the devbox, on Sonnet, and that pushes reach their phone only while Remote Control is on for the assistant session; `/assist` asks about both. With the view installed, `claude plugin validate <the view folder>` passes, and `/assist-view` in a new session opens the pane.

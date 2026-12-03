@@ -15,9 +15,11 @@ import journal
 from errors import Refusal
 from times import day_of, is_moment, iso, moment_of, next_day, parse_moment, parse_when
 
-AGENT_SOURCES = ("slack", "linear", "mail", "calendar")  # read by sweep agents
-DEVBOX_SOURCES = ("session", "goal")  # read by the heartbeat from the devbox's files, and found by their ref alone
-SOURCES = AGENT_SOURCES + DEVBOX_SOURCES
+AGENT_SOURCES = ("slack", "linear", "mail")  # read by sweep agents
+DEVBOX_SOURCES = ("session", "goal")  # read by the heartbeat from the devbox's files
+CALENDAR = "calendar"  # read by the heartbeat from the user's published calendars (calendars.py)
+HEARTBEAT_SOURCES = DEVBOX_SOURCES + (CALENDAR,)  # their items have no link, and are found by their ref alone
+SOURCES = AGENT_SOURCES + HEARTBEAT_SOURCES
 TITLE_LIMIT = 200
 UNTIMED_EVENT = timedelta(hours=1)
 CLEAR = "none"
@@ -83,8 +85,8 @@ def agent_sources(names: object) -> tuple[str, ...]:
     """Checked names of sources the sweep agents read, each once."""
     if (not isinstance(names, list) or not all(isinstance(n, str) for n in names)
             or len(set(names)) != len(names) or set(names) - set(AGENT_SOURCES)):
-        raise Refusal(f"sweeps read {', '.join(AGENT_SOURCES)}, each named once; "
-                      "the heartbeat reads the devbox's sessions and goals itself")
+        raise Refusal(f"sweeps read {', '.join(AGENT_SOURCES)}, each named once; the heartbeat reads the devbox's "
+                      "sessions and goals itself, and the calendars the calendars setting lists")
     return tuple(names)
 
 
@@ -104,7 +106,7 @@ class SourceRef:
             raise Refusal(f"unknown source {source!r}; the sources are {', '.join(SOURCES)}")
         if not isinstance(ref, str) or (link is not None and not isinstance(link, str)):
             raise Refusal("a source's ref and link are text")
-        if link_needed and not link and source not in DEVBOX_SOURCES:
+        if link_needed and not link and source not in HEARTBEAT_SOURCES:
             raise Refusal(f"an item from {source} needs the link to it there")
         return cls(source, ref, link or None)
 
@@ -263,6 +265,17 @@ def is_snoozed(item: dict, now: datetime, tz: tzinfo) -> bool:
 
 def has_source(item: dict, sources: Collection[str]) -> bool:
     return any(s["source"] in sources for s in item["sources"])
+
+
+def refs(item: dict, source: str) -> list[str]:
+    """The refs an item holds from one source."""
+    return [s["ref"] for s in item["sources"] if s["source"] == source]
+
+
+def one_line(text: str) -> str:
+    """A source's text as a title: on one line, and cut to the title's limit."""
+    line = " ".join(text.split())
+    return line if len(line) <= TITLE_LIMIT else line[:TITLE_LIMIT - 1] + "…"
 
 
 def event_span(item: dict, tz: tzinfo) -> tuple[datetime, datetime]:

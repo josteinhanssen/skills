@@ -57,9 +57,14 @@ class IcsTest(unittest.TestCase):
         self.assertIn(date(2026, 11, 11), holidays.of_year(2026))
         self.assertNotIn(date(2027, 11, 11), holidays.of_year(2027))
 
+    def test_a_yearly_weekday(self):
+        holidays = parse_ics(calendar("DTSTART;VALUE=DATE:20251127\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH\r\n"
+                                      "SUMMARY:Thanksgiving\r\n"))
+        self.assertEqual(holidays.of_year(2026), {date(2026, 11, 26)})
+
     def test_a_rule_it_cannot_read_is_refused(self):
         with self.assertRaises(Refusal):
-            parse_ics(calendar("DTSTART;VALUE=DATE:20251127\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH\r\n"))
+            parse_ics(calendar("DTSTART:20251127T090000Z\r\nRRULE:FREQ=HOURLY;COUNT=3\r\n"))
 
 
 class WorkingDaysTest(unittest.TestCase):

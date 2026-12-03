@@ -11,6 +11,7 @@ exits 10 when it leaves the session something to do.
     agenda.py due                      reminders whose time has come
     agenda.py clock                    working day, working hours, quiet, and whether the brief is due
     agenda.py tick                     the heartbeat: what the session does now (see tick.py)
+    agenda.py calendars                read the calendars now and say how each went (see calendars.py)
 
 Paths: ASSIST_STATE_DIR (default ~/.local/state/assist) holds the agenda, ASSIST_CONFIG (default
 ~/.config/assist/config.json) the settings, ASSIST_SESSIONS_DIR (default ~/.claude/sessions) the CLI's session
@@ -25,6 +26,7 @@ import os
 import sys
 from pathlib import Path
 
+import calendars
 import clock
 import current_work
 import items
@@ -128,7 +130,8 @@ def _apply(args, config, now):
 def _view(args, config, now):
     with _reading() as agenda:
         span = clock.span(now, config, _working(agenda, config))
-        span["events"] = view.events_between(agenda, config.timezone, span["from"], span["to"])
+        own = view.events_between(agenda, config.timezone, span["from"], span["to"])
+        span["events"] = calendars.grid_events(agenda, own, config.timezone, span["from"], span["to"])
         work, home_of = current_work.for_pane(agenda)
         pane = {"span": span, "work": work,
                 "spend": spend.recorded_today(agenda, now, config.timezone, config.cap_percent)}
@@ -171,8 +174,15 @@ def _off(args, config, now):
 
 
 def _tick(args, config, now):
+    calendars.refresh(config, store.state_dir(), now)  # before the lock, so presses don't wait on the fetches
     with _changing() as agenda:
-        return tick.tick(agenda, now, config, _working(agenda, config), _session(args))
+        return tick.tick(agenda, now, config, store.state_dir(), _session(args))
+
+
+def _calendars(args, config, now):
+    if not config.calendars:
+        raise Refusal("there are no calendars in the settings; reference/setup.md, step 3, says how to add them")
+    return calendars.summary(calendars.refresh(config, store.state_dir(), now, force=True))
 
 
 def _heartbeat(args, config, now):
@@ -265,6 +275,7 @@ def _parser() -> argparse.ArgumentParser:
     command("clock", _clock, "working day, working hours, quiet, and whether the morning brief is due")
     command("tick", _tick, "the heartbeat: what the assistant session does now; exits 10 when that is anything") \
         .set_defaults(exit_10_with_work=True)
+    command("calendars", _calendars, "read the calendars now, for the next tick to take, and say how each went")
     heartbeat = command("heartbeat", _heartbeat, "record the cron job that is the assistant's heartbeat")
     heartbeat.add_argument("kind", choices=("recurring", "once", "none"))
     heartbeat.add_argument("--cron-id", help="the id CronCreate returned")

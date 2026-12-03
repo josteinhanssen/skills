@@ -25,12 +25,12 @@ def look(agenda: dict, now: datetime, own: str | None) -> dict:
     except OSError as error:
         doc["swept"]["session"] = {"ok": False, "error": str(error)}
     else:
-        waits = {f"{s.id}@{s.changed}": _line(f"{s.label}{WAITS} ({s.waiting_for})")
+        waits = {f"{s.id}@{s.changed}": items.one_line(f"{s.label}{WAITS} ({s.waiting_for})")
                  for s in live if s.waiting_for is not None and s.since and now - s.since >= WAIT}
         doc["swept"]["session"] = {"ok": True}
         _found(agenda, doc, "session", waits, "the session no longer waits for you", closing=True)
     found, errors = goals.read_goals()
-    asks = {f"{goal.slug}/{q.id}@{q.asked}": _line(f"Goal {goal.slug}: {q.title}")
+    asks = {f"{goal.slug}/{q.id}@{q.asked}": items.one_line(f"Goal {goal.slug}: {q.title}")
             for goal in found if not goal.done for q in goal.questions}
     doc["swept"]["goal"] = {"ok": not errors, **({"error": "; ".join(errors[:3])} if errors else {})}
     _found(agenda, doc, "goal", asks, "the goal no longer asks it", closing=not errors)
@@ -68,8 +68,3 @@ def _found(agenda: dict, doc: dict, source: str, seen: dict[str, str], reason: s
         for held in item["sources"]:
             if held["source"] == source and held["ref"] not in seen:
                 doc["close"].append({"source": source, "ref": held["ref"], "reason": reason})
-
-
-def _line(text: str) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= items.TITLE_LIMIT else line[:items.TITLE_LIMIT - 1] + "…"

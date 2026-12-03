@@ -1,14 +1,16 @@
 """The assistant's heartbeat: what the session does on each beat.
 
 The session runs `agenda.py tick` when its heartbeat fires and after it sets a reminder. A tick reads the devbox's
-sessions and goals into the agenda (devbox.py), expires and deletes what is old once a day, and says what is left
-for the session, each part only when there is something:
+sessions and goals into the agenda (devbox.py), and the user's calendars when `agenda.py` has read them anew
+(calendars.py), expires and deletes what is old once a day, and says what is left for the session, each part only
+when there is something:
 
     stop       this session isn't the assistant: delete its heartbeat and wakes, and nothing else
     remind     reminders owed now, or within two minutes since a cron job may fire early: push each, then `reminded`
     jots       what the user jotted with the view's /jot since the last beat and hasn't closed: read each for a time
     push       sessions that began waiting on the user, outside quiet hours
-    failing    the devbox's sessions or goals failed to read for the second time in a row: tell the user once
+    failing    the devbox's sessions or goals, or the calendars, failed to read for the second time in a row: tell the
+               user once
     sweep      the sources whose sweep is due, and `capped` when the assistant is over its daily cap
     brief      the morning brief is due, covering what came in since `since`
     heartbeat  the cron job to make, and the one it replaces
@@ -24,7 +26,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
+import calendars
 import clock
 import devbox
 import items
@@ -43,13 +47,33 @@ CAPPED_GAP = timedelta(hours=1)
 FIRST_MINUTE = 4  # the heartbeat stays off :00 and :30, where every other scheduled job lands
 
 
-def tick(agenda: dict, now: datetime, settings: Settings, working: WorkingDays, session: str | None) -> dict:
+def tick(agenda: dict, now: datetime, settings: Settings, state: Path, session: str | None) -> dict:
     assistant = owner.current(agenda)
     if not session or session != assistant:
         return {"stop": f"{assistant or 'no session'} is the assistant, not this session: delete this session's "
                         "assistant heartbeat and wakes (CronList, CronDelete), and run claim only if the user asks"}
     owner.beat(agenda, now, session)
-    return _Beat(agenda, now, settings, working, session).run()
+    own = _own_sources(agenda, now, settings, state, session)
+    return _Beat(agenda, now, settings, clock.working_days(agenda, settings, state), session).run(own)
+
+
+def _own_sources(agenda: dict, now: datetime, settings: Settings, state: Path, session: str) -> dict:
+    """Takes in the sources the heartbeat reads itself: the devbox's sessions and goals, and the calendars' reading
+    when it is new. Returns the items added, and `failing`: a line for each source, or calendar, that has now failed
+    twice in a row. The working days are counted after this, since the work calendar may have changed the days off."""
+    tz = settings.timezone
+    from_devbox = sweep.apply(agenda, now, tz, devbox.look(agenda, now, session))
+    added = list(from_devbox["added"])
+    failing = [f"{source}: {agenda['sources'][source]['error']}"
+               for source, failures in from_devbox["failed"].items() if failures == 2]
+    reading = calendars.unapplied(agenda, state)
+    if not settings.calendars:
+        calendars.forget(agenda)
+    elif reading:
+        from_calendars = calendars.apply(agenda, now, tz, reading)
+        added += from_calendars["added"]
+        failing += from_calendars["failing"]
+    return {"added": added, "failing": failing}
 
 
 def record_heartbeat(agenda: dict, now: datetime, settings: Settings, session: str | None, kind: str,
@@ -78,9 +102,8 @@ class _Beat:
     working: WorkingDays
     session: str
 
-    def run(self) -> dict:
+    def run(self, own: dict) -> dict:
         tz = self.settings.timezone
-        from_devbox = sweep.apply(self.agenda, self.now, tz, devbox.look(self.agenda, self.now, self.session))
         day = clock.clock(self.agenda, self.now, self.settings, self.working)
         if self.agenda["prunedOn"] != iso(self.now.date()):
             upkeep.prune(self.agenda, self.now, tz, self.working)
@@ -92,14 +115,12 @@ class _Beat:
         jots = self._jots()
         if jots:
             out["jots"] = jots
-        waiting = [self.agenda["items"][i]["title"] for i in from_devbox["added"]
+        waiting = [self.agenda["items"][i]["title"] for i in own["added"]
                    if items.has_source(self.agenda["items"][i], ("session",))]
         if waiting and not day["quiet"]:
             out["push"] = waiting
-        failing = [f"{source}: {self.agenda['sources'][source]['error']}"
-                   for source, failures in from_devbox["failed"].items() if failures == 2]
-        if failing:
-            out["failing"] = failing
+        if own["failing"]:
+            out["failing"] = own["failing"]
         if clock.working_now(self.now, self.settings, self.working):
             out.update(self._sweeps())
         if day["briefDue"]:

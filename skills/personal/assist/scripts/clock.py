@@ -1,8 +1,8 @@
 """The user's clock: working days and hours, when the morning brief is due and what it covers, and days off.
 
-Days off come from two places kept apart: days the user marks, and out-of-office days a sweep reads from their
-calendar. A sweep replaces the calendar's days for the span it read, so a cancelled day off goes away; a calendar
-day off is changed in the calendar, not here.
+Days off come from two places kept apart: days the user marks, and the all-day out-of-office days the heartbeat
+reads from their work calendar (calendars.py). Each reading replaces the calendar's days for the span it read, so a
+cancelled day off goes away; a calendar day off is changed in the calendar, not here.
 """
 from __future__ import annotations
 
@@ -72,6 +72,11 @@ def set_calendar_off(agenda: dict, tz: tzinfo, first: object, last: object, days
     agenda["calendarOff"] = sorted((set(agenda["calendarOff"]) - span) | given)
 
 
+def clear_calendar_off(agenda: dict) -> None:
+    """Drops every day off the calendar gave, once no calendar is read."""
+    agenda["calendarOff"] = []
+
+
 def _span(first: object, last: object, tz: tzinfo) -> set[str]:
     start, end = _day(first, tz), _day(last, tz)
     if end < start:
@@ -92,13 +97,19 @@ def span(now: datetime, settings: Settings, working: WorkingDays) -> dict:
     """The span the pane's month grid can show around now, from the first of last month to the end of next month:
     the holidays in it by name, the user's days off in it, and whether now is in working hours, in quiet hours, or on
     a day off."""
-    first = now.date().replace(day=1)
-    start, end = _month(first, -1), _month(first, 2) - timedelta(days=1)
+    start, end = months_around(now.date())
     hours = ("dayOff" if working.is_day_off(now.date())
              else "working" if working_now(now, settings, working) else "quiet")
     return {"from": iso(start), "to": iso(end),
             "holidays": {iso(day): name for day, name in working.holidays_between(start, end).items()},
             "daysOff": [iso(day) for day in working.days_off_between(start, end)], "hours": hours}
+
+
+def months_around(today: date) -> tuple[date, date]:
+    """The days the pane's month grid can show, which the calendars are read for: from the first of last month to the
+    end of next month."""
+    first = today.replace(day=1)
+    return _month(first, -1), _month(first, 2) - timedelta(days=1)
 
 
 def _month(first: date, months: int) -> date:
