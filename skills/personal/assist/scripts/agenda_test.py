@@ -445,7 +445,7 @@ class Config(AgendaTestCase):
         self.assertEqual(self.ok("config")["settings"]["sweepMinutes"], 20)
 
     def test_sources_are_the_ones_sweeps_read(self):
-        self.assertEqual(self.ok("config")["settings"]["sources"], ["slack", "linear", "mail", "calendar"])
+        self.assertEqual(self.ok("config")["settings"]["sources"], ["slack", "linear", "mail"])
         for sources in (["slack", "teams"], ["session"], ["slack", "slack"]):
             self.configure(sources=sources)
             self.assertIn("sources", self.refused("view"))

@@ -2,6 +2,10 @@
 
 ASSIST_CONFIG names the file; it defaults to $XDG_CONFIG_HOME/assist/config.json (~/.config/assist/config.json).
 A setting the file doesn't name keeps its default, and a setting the agenda doesn't know is refused.
+
+`calendars` lists the user's published calendars (calendars.py). A calendar's link is a secret, since anyone who has it
+reads the calendar: it lives in this file only. `effective`, what `agenda.py config` shows, keeps a link's host and
+hides the rest, and a refusal names a calendar by its place and label, never by its link.
 """
 from __future__ import annotations
 
@@ -11,6 +15,7 @@ import re
 from dataclasses import dataclass
 from datetime import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from errors import Refusal
@@ -26,10 +31,23 @@ DEFAULTS: dict = {
     "holidays": {"country": "NO"},
     "sources": list(AGENT_SOURCES),
     "slack": {},
+    "calendars": [],
 }
 SWEEP_MINUTES = (5, 6, 10, 12, 15, 20, 30, 60)  # the heartbeat runs on the clock, so a period divides the hour
 SLACK_KEYS = {"userId", "selfDm"}
 CLOCK_TIME = re.compile(r"^\d{2}:\d{2}$")
+CALENDAR_KEYS = {"label", "ics", "work"}
+CALENDAR_SHAPE = 'each calendar is {"label": "work", "ics": "<its published link>", "work": true}, with "work" ' \
+                 'only on the one whose out-of-office days are your days off'
+LINK_SCHEMES = {"https": "https", "webcal": "https", "webcals": "https", "http": "http", "file": "file"}
+
+
+@dataclass(frozen=True)
+class Calendar:
+    """One of the user's calendars: its label, its published link, and whether it is the work calendar."""
+    label: str
+    link: str  # with webcal:// read as https://; a secret, never shown
+    work: bool
 
 
 @dataclass(frozen=True)
@@ -46,6 +64,7 @@ class Settings:
     slack: dict[str, str]  # the user's member id and self-DM channel, as /assist setup finds them
     country: str | None
     ics: str | None
+    calendars: tuple[Calendar, ...]
     effective: dict
 
 
@@ -100,8 +119,50 @@ def _parse(effective: dict) -> Settings:
         sources = agent_sources(effective["sources"])
     except Refusal as refusal:
         raise Refusal(f"sources: {refusal}") from None
+    calendars = _calendars(effective["calendars"])
+    shown = [{**entry, "ics": _hidden(calendar.link)} for entry, calendar in zip(effective["calendars"], calendars)]
     return Settings(timezone, start, end, brief, sweep, cap, sources, _slack(effective["slack"]), country, ics,
-                    effective)
+                    calendars, {**effective, "calendars": shown})
+
+
+def _calendars(value: object) -> tuple[Calendar, ...]:
+    if not isinstance(value, list):
+        raise Refusal(f"calendars is a list: {CALENDAR_SHAPE}")
+    found: list[Calendar] = []
+    for n, entry in enumerate(value):
+        if not isinstance(entry, dict) or set(entry) - CALENDAR_KEYS or not {"label", "ics"} <= set(entry):
+            raise Refusal(f"calendars[{n}]: {CALENDAR_SHAPE}")
+        label, work = entry["label"], entry.get("work", False)
+        if not isinstance(label, str) or not label.strip():
+            raise Refusal(f"calendars[{n}]: its label is a short name, such as work or personal")
+        where = f"calendars[{n}] ({label.strip()})"
+        if not isinstance(work, bool):
+            raise Refusal(f"{where}: work is true or false")
+        link = _link(entry["ics"])
+        if link is None:
+            raise Refusal(f"{where}: ics is the calendar's published link, starting with https:// or webcal://")
+        if any(calendar.label == label.strip() for calendar in found):
+            raise Refusal(f"{where}: another calendar has this label; give each its own")
+        found.append(Calendar(label.strip(), link, work))
+    if sum(calendar.work for calendar in found) > 1:
+        raise Refusal("calendars: at most one is the work calendar, whose out-of-office days are your days off")
+    return tuple(found)
+
+
+def _link(value: object) -> str | None:
+    """A published link with webcal:// read as https://, or None for what isn't one."""
+    if not isinstance(value, str):
+        return None
+    scheme, separator, rest = value.strip().partition("://")
+    if not separator or not rest or scheme.lower() not in LINK_SCHEMES:
+        return None
+    return f"{LINK_SCHEMES[scheme.lower()]}://{rest}"
+
+
+def _hidden(link: str) -> str:
+    """A link as the settings show it: its host, and the rest hidden."""
+    parts = urlsplit(link)
+    return f"{parts.scheme}://{parts.netloc}/…"
 
 
 def _slack(value: object) -> dict[str, str]:

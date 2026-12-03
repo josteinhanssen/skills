@@ -10,6 +10,7 @@ The result, every part optional:
      "attach":      [{"id": "7", "source": "linear", "ref": "ATE-1", "link": "..."}],
      "close":       [{"source": "slack", "ref": "...", "reason": "you replied in the thread"}],
      "calendarOff": {"from": "2026-12-01", "to": "2027-02-28", "days": ["2026-12-24"]}}
+                    (the work calendar's days off for a span, which the heartbeat's reading of the calendars gives)
 
 A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
 the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already

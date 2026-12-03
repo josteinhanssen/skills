@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from errors import Refusal
+from ics import unfolded
 
 ICS_SCHEMES = ("http://", "https://", "file://")
 ICS_CACHE_SECONDS = 7 * 24 * 3600
@@ -83,7 +84,7 @@ def parse_ics(text: str) -> IcsHolidays:
     days: set[date] = set()
     yearly: list[YearlyDay] = []
     in_event, start, end, rule = False, None, None, None
-    for line in _unfolded(text):
+    for line in unfolded(text):
         name, _, value = line.partition(":")
         key, value = name.split(";", 1)[0].strip().upper(), value.strip()
         if key == "BEGIN" and value.upper() == "VEVENT":
@@ -123,16 +124,6 @@ def _last_year(rule: str, first: date) -> int | None:
         until = _ics_date(parts["UNTIL"])
         return until.year if (first.month, first.day) <= (until.month, until.day) else until.year - 1
     return None
-
-
-def _unfolded(text: str) -> list[str]:
-    lines: list[str] = []
-    for raw in text.replace("\r\n", "\n").split("\n"):
-        if raw[:1] in (" ", "\t") and lines:
-            lines[-1] += raw[1:]
-        else:
-            lines.append(raw)
-    return lines
 
 
 def _ics_date(value: str) -> date:
