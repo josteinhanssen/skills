@@ -16,6 +16,10 @@ _Avoid_: inbox, to-do list, dashboard
 A day from Monday to Friday that is neither a public holiday in the user's holiday calendar nor a day off, one they marked or their calendar shows them out of office.
 _Avoid_: business day, weekday
 
+**Working hours**:
+The part of each working day in which the assistant sweeps its sources and pushes what can't wait. They are the assistant's hours, set a little wider than the user's own day so the morning brief is ready when it starts.
+_Avoid_: office hours, the user's hours
+
 ## Items
 
 **To-do**:
