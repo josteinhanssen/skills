@@ -1,0 +1,73 @@
+import { expect, test } from 'claude-code/testing'
+
+import type { Item } from '../types'
+import { countdown, itemWhen, nextWords, snoozes } from './agenda'
+import { readJot } from './jot'
+import { VIEW } from './view.fixture'
+
+function untils(now: string): Record<string, string> {
+  return Object.fromEntries(snoozes(now).map(choice => [choice.key, choice.until]))
+}
+
+function event(start: string, end: string): Item {
+  return { ...VIEW.sections[1]!.items[1]!, start, end }
+}
+
+test('a snooze offers 13:00 only in the morning, and Monday only when it isn\'t tomorrow', async () => {
+  // Wednesday morning.
+  expect(untils('2026-12-02T10:40:00+01:00')).toEqual({
+    hour: '2026-12-02T11:40',
+    afternoon: '2026-12-02T13:00',
+    tomorrow: '2026-12-03T08:00',
+    monday: '2026-12-07T08:00',
+  })
+  // Friday afternoon.
+  expect(untils('2026-12-04T15:00:00+01:00')).toEqual({
+    hour: '2026-12-04T16:00',
+    tomorrow: '2026-12-05T08:00',
+    monday: '2026-12-07T08:00',
+  })
+  // Sunday, when Monday is tomorrow.
+  expect(untils('2026-12-06T10:00:00+01:00')).toEqual({
+    hour: '2026-12-06T11:00',
+    afternoon: '2026-12-06T13:00',
+    tomorrow: '2026-12-07T08:00',
+  })
+})
+
+test('an hour on from late evening is past midnight, and from New Year\'s Eve in the new year', async () => {
+  expect(untils('2026-12-02T23:30:00+01:00').hour).toBe('2026-12-03T00:30')
+  expect(untils('2026-12-31T23:45:00+01:00').hour).toBe('2027-01-01T00:45')
+})
+
+test('the next event counts down only when it is later today', async () => {
+  const now = '2026-12-04T17:00:00+01:00'
+  const monday = { ...VIEW, now, next: event('2026-12-07T09:00:00+01:00', '2026-12-07T10:00:00+01:00') }
+  expect(nextWords(monday)).toBe('Design review: report builder Mon 09:00')
+  const soon = { ...VIEW, now, next: event('2026-12-04T18:05:00+01:00', '2026-12-04T19:00:00+01:00') }
+  expect(nextWords(soon)).toBe('Design review: report builder 18:05, in 1 h 5 min')
+  const running = { ...VIEW, now, next: event('2026-12-04T16:30:00+01:00', '2026-12-04T17:30:00+01:00') }
+  expect(nextWords(running)).toBe('Design review: report builder until 17:30')
+  expect(countdown(180)).toBe('in 3 h')
+})
+
+test('an item\'s time reads from today', async () => {
+  const today = '2026-12-02'
+  expect(itemWhen(event('2026-12-03T10:00:00+01:00', '2026-12-03T10:30:00+01:00'), today)).toBe('tomorrow 10:00–10:30')
+  expect(itemWhen({ ...VIEW.sections[0]!.items[0]!, due: '2026-12-21' }, today)).toBe('due 21 Dec')
+})
+
+test('a jot\'s kind comes from its prefix or a lone URL', async () => {
+  expect(readJot('Heads up: the freeze moved')).toMatchObject({ kind: 'heads-up', title: 'the freeze moved' })
+  expect(readJot('idea: count down to meetings')).toMatchObject({ kind: 'note', title: 'count down to meetings' })
+  expect(readJot('todo: review https://example.com/pr/7')).toMatchObject({
+    kind: 'todo',
+    title: 'review https://example.com/pr/7',
+  })
+  expect(readJot('link: https://example.com/docs – the docs')).toMatchObject({
+    kind: 'link',
+    title: 'the docs',
+    url: 'https://example.com/docs',
+  })
+  expect(readJot('')).toBeNull()
+})

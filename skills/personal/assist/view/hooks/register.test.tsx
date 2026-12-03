@@ -7,6 +7,7 @@ import { VIEW } from './view.fixture'
 
 const ASSISTANT = 'assistant-1'
 const OTHER = 'other-1'
+const WAKE = 'assist wake: run AGENDA tick and act on what it prints (the assist skill\'s reference/assistant.md, Heartbeat).'
 
 const PANE = {
   plugin: 'assist-view',
@@ -36,6 +37,8 @@ const BAND = {
   },
 } as const
 
+const START = { cwd: '/home/user', surface: 'desktop', isInteractive: true } as const
+
 function command(name: string, args = '') {
   return {
     command: name,
@@ -55,18 +58,37 @@ type Seen = {
   clock: MockClock
 }
 
+/** How agenda.py and the engine answer. A test may change it between steps. */
 type Setup = {
   session?: string
   doc?: View
   /** agenda.py refuses every change with this reason. */
   refuse?: string
+  /** A run of this agenda.py command rejects, as one still running at its timeout does. */
+  hangs?: string
+  /** agenda.py's `view` fails. */
+  isUnreadable?: boolean
   /** agenda.py isn't beside the view. */
   isMissing?: boolean
+  /** The ids `agenda.py due` lists. */
+  due?: string[]
+  /** The assistant session doesn't take a message. */
+  isDeaf?: boolean
+  /** What the plugin's store holds at the start. */
+  store?: Record<string, unknown>
 }
 
 /** Stands in for the engine: agenda.py answers `view` with the fixture, a change with `{}`, and `add` with id 22. */
 function engine(on: On, setup: Setup = {}): Seen {
-  const seen: Seen = { runs: [], prompts: [], asUser: [], sent: [], opened: [], clock: mock.clock(on, { now: Date.parse(VIEW.now) }) }
+  const seen: Seen = {
+    runs: [],
+    prompts: [],
+    asUser: [],
+    sent: [],
+    opened: [],
+    clock: mock.clock(on, { now: Date.parse(VIEW.now) }),
+  }
+  mock.store(on, setup.store ?? {})
   const reply = (stdout: string, exitCode = 0, stderr = '') => ({
     value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
   })
@@ -81,9 +103,17 @@ function engine(on: On, setup: Setup = {}): Seen {
     value: !setup.isMissing && String((e as { path?: string }).path).endsWith('scripts/agenda.py'),
   }))
   on('process.run', (_, e) => {
-    const args = (e as { argv: string[] }).argv.slice(2)
+    const argv = (e as { argv: string[] }).argv
+    if (argv[1] === '--version') return reply('Python 3.12.0\n')
+    const args = argv.slice(2)
     seen.runs.push(args)
-    if (args[0] === 'view') return reply(JSON.stringify(setup.doc ?? VIEW))
+    if (args[0] === setup.hangs) throw new Error('still running at its timeout of 20000 ms')
+    if (args[0] === 'view') {
+      return setup.isUnreadable
+        ? reply('', 2, 'agenda: the agenda can\'t be read\n')
+        : reply(JSON.stringify(setup.doc ?? VIEW))
+    }
+    if (args[0] === 'due') return reply(JSON.stringify((setup.due ?? []).map(id => ({ id }))))
     if (setup.refuse) return reply('', 2, `${setup.refuse}\n`)
     return reply(args[0] === 'add' ? '{"id": "22", "merged": false}' : '{}')
   })
@@ -94,20 +124,26 @@ function engine(on: On, setup: Setup = {}): Seen {
   })
   on('session.send', (_, e) => {
     seen.sent.push({ to: String(e.to), text: e.text })
-    return { isDelivered: true }
+    return setup.isDeaf ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }
   })
   return seen
 }
 
 /** The runs that change the agenda, leaving out the reads. */
 function changes(seen: Seen): string[][] {
-  return seen.runs.filter(args => args[0] !== 'view')
+  return seen.runs.filter(args => args[0] !== 'view' && args[0] !== 'due')
 }
+
+function reads(seen: Seen): number {
+  return seen.runs.filter(args => args[0] === 'view').length
+}
+
+// --- the pane ----------------------------------------------------------------------------------------------------------
 
 test('the pane shows what needs you, the rest of today and every list', async ($, on) => {
   engine(on)
   await $.command.run(command('assist-view'))
-  for (const surface of ['terminal', 'desktop'] as const) {
+  for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: 'Renew the TLS certificate for staging' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Overdue · You · was due yesterday/ })).toBeDefined()
@@ -120,8 +156,27 @@ test('the pane shows what needs you, the rest of today and every list', async ($
     expect(await ui.find({ type: 'Text', text: 'SNOOZED · 1' })).toBeDefined()
     // Today's timed events are in the rest of today, not in the Today list.
     expect(await ui.find({ type: 'Text', text: 'TODAY · 2' })).toBeDefined()
+    const keys = /Keys: d done · s snooze 1 h · t snooze tomorrow · x dismiss · n p next, previous/
+    expect(await ui.find({ type: 'Text', text: keys })).toBeDefined()
     await ui.unmount()
   }
+})
+
+test('a row\'s buttons show on hover where there is a pointer; elsewhere its › brings it into the card', async ($, on) => {
+  const seen = engine(on)
+  await $.command.run(command('assist-view'))
+  for (const surface of ['terminal', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ key: 'row-done-12' })).toBeUndefined()
+    await ui.press({ key: 'show-12' })
+    expect(await ui.find({ type: 'Text', text: 'OPS-142: live test orders for Contoso' })).toBeDefined()
+    await ui.press({ key: 'card-done' })
+    await ui.unmount()
+  }
+  expect(changes(seen)).toEqual([['done', '12'], ['done', '12']])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'row-done-12' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a press runs agenda.py, says what it did, and can be undone', async ($, on) => {
@@ -143,6 +198,15 @@ test('a press runs agenda.py, says what it did, and can be undone', async ($, on
   await ui.unmount()
 })
 
+test('a double press changes the agenda once', async ($, on) => {
+  const seen = engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await Promise.all([ui.press({ key: 'card-done' }), ui.press({ key: 'card-done' })])
+  expect(changes(seen)).toEqual([['done', '1']])
+  await ui.unmount()
+})
+
 test('a snooze sends the item an hour on, to 13:00, to tomorrow morning or to Monday', async ($, on) => {
   const seen = engine(on)
   await $.command.run(command('assist-view'))
@@ -158,7 +222,7 @@ test('a snooze sends the item an hour on, to 13:00, to tomorrow morning or to Mo
     ['snooze', '1', '2026-12-07T08:00'],
     ['snooze', '6', '2026-12-02T11:40'],
   ])
-  expect(await ui.find({ type: 'Text', text: /Snoozed until today 11:40: Ola: review/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Snoozed until 11:40: Ola: review of the allowlist PR' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -168,6 +232,17 @@ test('a refusal says why and offers no undo', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'card-done' })
   expect(await ui.find({ type: 'Text', text: 'item 1 is done; reopen it first' })).toBeDefined()
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a change still running at its timeout is reported, never run again', async ($, on) => {
+  const seen = engine(on, { hangs: 'done' })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'card-done' })
+  expect(changes(seen)).toEqual([['done', '1']])
+  expect(await ui.find({ type: 'Text', text: /^Done: / })).toBeUndefined()
   expect(await ui.find({ key: 'undo' })).toBeUndefined()
   await ui.unmount()
 })
@@ -218,33 +293,45 @@ test('another session\'s pane offers no drafts', async ($, on) => {
   await ui.unmount()
 })
 
-test('the agenda is read every 30 seconds while an assistant holds it', async ($, on) => {
-  const held = engine(on)
+test('waking an item whose reminder is then due wakes the assistant session', async ($, on) => {
+  const here = engine(on, { due: ['2'] })
   await $.command.run(command('assist-view'))
-  const reads = () => held.runs.filter(args => args[0] === 'view').length
-  const first = reads()
-  await held.clock.advance(30_000)
-  expect(reads()).toBe(first + 1)
-  await held.clock.advance(60_000)
-  expect(reads()).toBe(first + 3)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'row-wake-2' })
+  await here.clock.settle()
+  expect(here.prompts).toEqual([WAKE])
+  expect(here.asUser).toEqual([undefined])
+  await ui.unmount()
 })
 
-test('before any session claims the agenda, it is read every 5 minutes', async ($, on) => {
-  const idle = engine(on, { doc: { ...VIEW, assistant: { session: null, up: false, seenAt: null } } })
+test('from another session, the wake goes to the assistant as a message', async ($, on) => {
+  const other = engine(on, { session: OTHER, due: ['2'] })
   await $.command.run(command('assist-view'))
-  const reads = () => idle.runs.filter(args => args[0] === 'view').length
-  const first = reads()
-  await idle.clock.advance(60_000)
-  expect(reads()).toBe(first)
-  await idle.clock.advance(240_000)
-  expect(reads()).toBe(first + 1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'row-wake-2' })
+  // Undoing a close can make a reminder due too; this one isn't.
+  await ui.press({ key: 'card-done' })
+  await ui.press({ key: 'undo' })
+  expect(other.sent).toEqual([{ to: ASSISTANT, text: WAKE }])
+  await ui.unmount()
+})
+
+test('a change that can\'t make a reminder due wakes nobody', async ($, on) => {
+  const seen = engine(on, { due: ['1'] })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'card-snooze-hour' })
+  await seen.clock.settle()
+  expect(seen.runs.filter(args => args[0] === 'due')).toEqual([])
+  expect(seen.prompts).toEqual([])
+  await ui.unmount()
 })
 
 test('the pane opens by itself once, in the assistant session only', async ($, on) => {
   const assistant = engine(on)
-  await $.session.start({ cwd: '/home/user', surface: 'desktop', isInteractive: true })
+  await $.session.start(START)
   await $.command.run(command('assist-view'))
-  await $.session.start({ cwd: '/home/user', surface: 'desktop', isInteractive: true })
+  await $.session.start(START)
   await $.command.run(command('assist-view'))
   // Once by itself, and once for each /assist-view.
   expect(assistant.opened).toEqual(['assist', 'assist', 'assist'])
@@ -252,13 +339,79 @@ test('the pane opens by itself once, in the assistant session only', async ($, o
 
 test('another session\'s pane opens only when asked', async ($, on) => {
   const other = engine(on, { session: OTHER })
-  await $.session.start({ cwd: '/home/user', surface: 'desktop', isInteractive: true })
+  await $.session.start(START)
   await $.command.run(command('assist-view'))
   expect(other.opened).toEqual(['assist'])
 })
 
+test('the agenda is read every 30 seconds while an assistant holds it', async ($, on) => {
+  const held = engine(on)
+  await $.command.run(command('assist-view'))
+  const first = reads(held)
+  await held.clock.advance(30_000)
+  expect(reads(held)).toBe(first + 1)
+  await held.clock.advance(60_000)
+  expect(reads(held)).toBe(first + 3)
+})
+
+test('before any session claims the agenda, it is read every 5 minutes', async ($, on) => {
+  const idle = engine(on, { doc: { ...VIEW, assistant: { session: null, up: false, seenAt: null } } })
+  await $.command.run(command('assist-view'))
+  const first = reads(idle)
+  await idle.clock.advance(60_000)
+  expect(reads(idle)).toBe(first)
+  await idle.clock.advance(240_000)
+  expect(reads(idle)).toBe(first + 1)
+})
+
+test('when a read fails, the pane and the band say so instead of showing what may be out of date', async ($, on) => {
+  const setup: Setup = {}
+  const seen = engine(on, setup)
+  await $.command.run(command('assist-view'))
+  setup.isUnreadable = true
+  await seen.clock.advance(30_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /The agenda can't be read: agenda: the agenda can't be read/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Last read 10:40.' })).toBeDefined()
+  expect(await pane.find({ key: 'card-done' })).toBeUndefined()
+  await pane.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: ' · the agenda can\'t be read' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /in 20 min/ })).toBeUndefined()
+  await band.unmount()
+
+  setup.isUnreadable = false
+  await seen.clock.advance(30_000)
+  const again = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await again.find({ type: 'Text', text: / · Design review: report builder 11:00, in 20 min/ })).toBeDefined()
+  await again.unmount()
+})
+
+test('without agenda.py the pane says why and the band stays quiet', async ($, on) => {
+  engine(on, { isMissing: true })
+  await $.command.run(command('assist-view'))
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /agenda.py not found beside the assist view/ })).toBeDefined()
+  await pane.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: /Assist/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('the widget is a glance', async ($, on) => {
+  engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
+  expect(await ui.find({ type: 'Text', text: 'Renew the TLS certificate for staging' })).toBeDefined()
+  const counts = '1 overdue · 4 today · 2 sessions waiting · 1 ask · 2 waiting · 3 heads-ups · 2 coming up'
+  expect(await ui.find({ type: 'Text', text: counts })).toBeDefined()
+  await ui.unmount()
+})
+
+// --- the band ----------------------------------------------------------------------------------------------------------
+
 test('the band shows the next event and what needs you', async ($, on) => {
-  engine(on, { session: OTHER })
+  const seen = engine(on, { session: OTHER })
   await $.command.run(command('assist-view'))
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
@@ -266,11 +419,13 @@ test('the band shows the next event and what needs you', async ($, on) => {
     expect(await ui.find({ type: 'Text', text: ' · 1 overdue' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: ' · 2 sessions waiting' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: ' · 1 ask' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: ' · 4 today' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: ' · Linear failing' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: / down/ })).toBeUndefined()
     await ui.press({ key: 'band-open' })
     await ui.unmount()
   }
+  expect(seen.opened).toEqual(['assist', 'assist', 'assist'])
 })
 
 test('the band says when the assistant is down', async ($, on) => {
@@ -289,49 +444,33 @@ test('the band is quiet before any session has claimed the agenda', async ($, on
   await ui.unmount()
 })
 
-test('without agenda.py the pane says why and the band stays quiet', async ($, on) => {
-  engine(on, { isMissing: true })
-  await $.command.run(command('assist-view'))
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Text', text: 'agenda.py not found beside the assist view' })).toBeDefined()
-  await pane.unmount()
-  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await band.find({ type: 'Text', text: /Assist/ })).toBeUndefined()
-  await band.unmount()
-})
+// --- /jot --------------------------------------------------------------------------------------------------------------
 
-test('the widget is a glance', async ($, on) => {
-  engine(on)
-  await $.command.run(command('assist-view'))
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
-  expect(await ui.find({ type: 'Text', text: 'Renew the TLS certificate for staging' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '1 overdue · 4 today · 2 sessions waiting · 1 ask · 2 waiting · 3 heads-ups · 2 coming up' })).toBeDefined()
-  await ui.unmount()
-})
-
-test('/jot adds the item at once, and a time in its words goes to the assistant session', async ($, on) => {
+test('/jot adds the item at once, and a to-do or waiting-on goes to the assistant to read for a time', async ($, on) => {
   const seen = engine(on, { session: OTHER })
   await $.command.run(command('assist-view'))
-  const timed = await $.command.run(command('jot', 'call Kari tomorrow at 10'))
-  expect(timed.text).toBe('Jotted 22: call Kari tomorrow at 10. The assistant sets its time.')
-  expect(seen.sent).toHaveLength(1)
-  expect(seen.sent[0]?.to).toBe(ASSISTANT)
-  expect(seen.sent[0]?.text).toContain('the user jotted item 22 in another session, in their words: "call Kari tomorrow at 10"')
-
+  const timed = await $.command.run(command('jot', 'call Kari   tomorrow at 10'))
+  expect(timed.text).toBe('Jotted 22: call Kari tomorrow at 10. The assistant reads it for a time.')
   const note = await $.command.run(command('jot', 'note: the band could count down to the next meeting'))
   expect(note.text).toBe('Jotted 22: the band could count down to the next meeting.')
   await $.command.run(command('jot', 'link: Vendor docs https://vendor.example/docs'))
   await $.command.run(command('jot', 'https://vendor.example/status'))
   await $.command.run(command('jot', 'waiting on: Erik, the test data'))
+  await $.command.run(command('jot', 'heads-up: the freeze moved to Monday'))
   expect(changes(seen)).toEqual([
     ['add', 'todo', 'call Kari tomorrow at 10'],
     ['add', 'note', 'the band could count down to the next meeting'],
     ['add', 'link', 'Vendor docs', '--url', 'https://vendor.example/docs'],
     ['add', 'link', 'vendor.example/status', '--url', 'https://vendor.example/status'],
     ['add', 'waiting', 'Erik, the test data'],
+    ['add', 'heads-up', 'the freeze moved to Monday'],
   ])
-  // Only the first named a time.
-  expect(seen.sent).toHaveLength(1)
+  expect(seen.sent.map(s => s.to)).toEqual([ASSISTANT, ASSISTANT])
+  expect(seen.sent[0]?.text).toBe(
+    'assist jot: the user jotted item 22 in another session, in their words: "call Kari tomorrow at 10". ' +
+      'Set its time from them, if they name one (the assist skill\'s reference/assistant.md, The view).',
+  )
+  expect(seen.sent[1]?.text).toContain('in their words: "waiting on: Erik, the test data"')
   expect(seen.prompts).toEqual([])
 })
 
@@ -340,26 +479,65 @@ test('/jot in the assistant session asks it in the user\'s words', async ($, on)
   await $.command.run(command('assist-view'))
   await $.command.run(command('jot', 'call Kari at 14'))
   await seen.clock.settle()
-  expect(seen.prompts).toEqual(['I jotted item 22, "call Kari at 14". Set its time from my words.'])
+  expect(seen.prompts).toEqual(['I jotted item 22, "call Kari at 14". Set its time from my words, if they name one.'])
   expect(seen.asUser).toEqual([true])
   expect(seen.sent).toEqual([])
 })
 
-test('/jot keeps long words as text, says when the assistant is down, and explains itself when empty', async ($, on) => {
-  const down = { ...VIEW, assistant: { ...VIEW.assistant, up: false } }
-  const seen = engine(on, { session: OTHER, doc: down })
+test('/jot holds what no assistant can take, for the next assistant session', async ($, on) => {
+  const down = engine(on, { session: OTHER, doc: { ...VIEW, assistant: { ...VIEW.assistant, up: false } } })
   await $.command.run(command('assist-view'))
   const late = await $.command.run(command('jot', 'call Kari at 14'))
-  expect(late.text).toContain('The assistant is down, so tell it the time when it\'s back.')
-  expect(seen.sent).toEqual([])
+  expect(late.text).toBe('Jotted 22: call Kari at 14. No assistant is running; the next one reads it for a time.')
+  expect(down.sent).toEqual([])
+})
 
+test('/jot holds what the assistant session doesn\'t take', async ($, on) => {
+  const deaf = engine(on, { session: OTHER, isDeaf: true })
+  await $.command.run(command('assist-view'))
+  const late = await $.command.run(command('jot', 'call Kari at 14'))
+  expect(late.text).toContain('No assistant is running; the next one reads it for a time.')
+  expect(deaf.sent).toHaveLength(1)
+})
+
+test('the assistant session takes the held jots once', async ($, on) => {
+  const seen = engine(on, { store: { 'jot:22': 'call Kari at 14', 'jot:23': 'waiting: Ola by Friday' } })
+  await $.command.run(command('assist-view'))
+  await seen.clock.advance(30_000)
+  expect(seen.prompts).toEqual([
+    'I jotted these while you were away: item 22, "call Kari at 14"; item 23, "waiting: Ola by Friday". ' +
+      'Set their times from my words, where they name one.',
+  ])
+  expect(seen.asUser).toEqual([true])
+})
+
+test('another session leaves the held jots for the assistant', async ($, on) => {
+  const other = engine(on, { session: OTHER, store: { 'jot:22': 'call Kari at 14' } })
+  await $.command.run(command('assist-view'))
+  await other.clock.advance(30_000)
+  expect(other.prompts).toEqual([])
+  expect(other.sent).toEqual([])
+})
+
+test('/jot keeps long words as text and explains itself when it makes nothing', async ($, on) => {
+  const seen = engine(on, { session: OTHER })
+  await $.command.run(command('assist-view'))
   const words = `note: ${'a long thought about the band and what it should show '.repeat(4).trim()}`
   await $.command.run(command('jot', words))
-  const [, kind, title, flag, text] = changes(seen)[1] ?? []
+  const [, kind, title, flag, text] = changes(seen)[0] ?? []
   expect([kind, flag, text]).toEqual(['note', '--text', words.slice('note: '.length)])
   expect(title?.endsWith('…')).toBe(true)
   expect((title ?? '').length).toBeLessThan(121)
 
   const empty = await $.command.run(command('jot', '   '))
   expect(empty.text).toContain('Usage: /jot')
+  const noUrl = await $.command.run(command('jot', 'link: no address here'))
+  expect(noUrl.text).toContain('Usage: /jot')
+})
+
+test('/jot says why agenda.py refused it', async ($, on) => {
+  engine(on, { session: OTHER, refuse: 'agenda: the title is empty' })
+  await $.command.run(command('assist-view'))
+  const refused = await $.command.run(command('jot', 'call Kari'))
+  expect(refused.text).toBe('Not jotted: agenda: the title is empty')
 })

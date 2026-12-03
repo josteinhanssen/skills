@@ -37,9 +37,9 @@ The view is a Claude Code mod in `view/`, installed by adding that folder to `CL
 
 - **The pane** opens beside the assistant session by itself, and `/assist-view` opens it in any session. On top: the event in progress or the next one, a card with the first item that needs the user (overdue, sessions waiting, today's to-dos, asks) with its buttons and keys, and the rest of today around a line for now. Below: every list of the agenda, a row per item with its buttons on hover, and the last changes. A press says what it did, with Undo.
 - **The band** above the prompt of every session says whether the assistant runs, the next event, and what needs the user.
-- **`/jot <words>`** adds a to-do from any session, or a note, link, waiting-on or heads-up with `note:`, `link:`, `waiting:` or `heads-up:` first. When the words name a time, the assistant session sets it and gives the reminder its wake.
+- **`/jot <words>`** adds a to-do from any session, or a note, link, waiting-on or heads-up with `note:`, `link:`, `waiting:` or `heads-up:` first. A to-do or waiting-on then goes to the assistant session, which reads the words for a time, sets it and gives a reminder its wake. While no assistant runs, the view holds the jot for the next one.
 
-Done, dismiss, delete and snooze run `agenda.py` with no model turn. A draft goes to the assistant session as the user's words, and only its own pane offers one. The view reads `agenda.py view` every 30 seconds while an assistant holds the agenda. Its tests run with `claude plugin test skills/personal/assist/view`, on a fixture `make_fixture.py` builds through the CLI.
+Done, dismiss, delete, snooze, wake and undo run `agenda.py` with no model turn; when waking an item or undoing a close makes its reminder due, the view wakes the assistant. A draft goes to the assistant session as the user's words, and only its own pane offers one. A message from another session counts as the view's only when the engine marks it as sent by its plugin. The view reads `agenda.py view` every 30 seconds while an assistant holds the agenda. Its tests run with `claude plugin test skills/personal/assist/view`, on a fixture `make_fixture.py` builds through the CLI.
 
 ### The agenda
 

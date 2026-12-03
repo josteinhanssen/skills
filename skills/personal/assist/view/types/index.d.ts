@@ -50,7 +50,7 @@ export type View = {
 }
 
 /** What the last press did, for the line under the header. `undo` is the agenda.py arguments that undo it. */
-export type Outcome = { text: string; isRefusal: boolean; undo: string[] | null }
+export type Outcome = { text: string; isRefusal: boolean; undo: readonly string[] | null }
 
 declare module 'claude-code' {
   interface PluginState {

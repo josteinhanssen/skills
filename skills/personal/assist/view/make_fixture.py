@@ -28,7 +28,7 @@ env = dict(os.environ, ASSIST_STATE_DIR=str(root / "state"), ASSIST_CONFIG=str(r
 def run(*args, now="2026-12-02T08:00", stdin=None):
     done = subprocess.run([sys.executable, str(scripts / "agenda.py"), *args], env=dict(env, ASSIST_NOW=now),
                           input=stdin, capture_output=True, text=True)
-    if done.returncode not in (0, 10):
+    if done.returncode != 0:
         sys.exit(f"{args}: {done.stderr}")
     return json.loads(done.stdout) if done.stdout.strip() else None
 

@@ -2,16 +2,17 @@
 // prompt in every session, and /jot, which adds an item from any session. It reads `agenda.py view` every 30 seconds
 // while an assistant holds the agenda, and after each press and each agenda.py call of the assistant session.
 //
-// Simple presses (done, dismiss, delete, snooze) run agenda.py, with no model turn. What needs judgment goes to the
-// assistant session as the user's words: a draft from the pane, or the time a jot's words name. A press never sets a
-// reminder itself, so the turn that sets one is the assistant's own, and its Heartbeat gives the reminder its wake.
+// Done, dismiss, delete and snooze run agenda.py, with no model turn. What needs judgment goes to the assistant session
+// in words: a draft from its own pane, and every jot that may name a time, for it to set. A press never sets a reminder
+// itself. Waking an item or undoing a close can make a reminder due at once, so then the view wakes the assistant.
 
 import { atom, read, update } from 'claude-code'
 import type { CommandRunResult, EngineInterface, Register } from 'claude-code'
 
 import type { Outcome, View } from '../types'
-import { type Change, jotArgs, plural, readJot } from './agenda'
-import { type Do, drawBand, drawPane, drawWidget } from './draw'
+import { type AgendaArgs, type Change, countsLine, holdsAgenda, mayOweReminder, todayOf } from './agenda'
+import { type Presses, drawBand, drawPane, drawUnread, drawWidget } from './draw'
+import { jotArgs, mayHoldTime, readJot } from './jot'
 
 const PANE = 'assist'
 const TITLE = 'Assist'
@@ -19,6 +20,10 @@ const POLL_MS = 30_000
 /** Before any session has claimed the agenda there is little to show, so it is read less often. */
 const IDLE_POLL_MS = 300_000
 const REASON_CHARS = 300
+/** The store keys of jots the assistant hasn't had yet, each `jot:<item id>` holding the user's words. */
+const HELD_JOT = 'jot:'
+/** The wake prompt the assistant's own cron jobs carry (reference/assistant.md, Heartbeat). */
+const WAKE = 'assist wake: run AGENDA tick and act on what it prints (the assist skill\'s reference/assistant.md, Heartbeat).'
 
 const view = atom({ plugin: 'assist-view', key: 'view' } as const, null, { shape: 'view-1' })
 const error = atom({ plugin: 'assist-view', key: 'error' } as const, null)
@@ -27,7 +32,7 @@ const outcome = atom({ plugin: 'assist-view', key: 'outcome' } as const, null, {
 const openedFor = atom({ plugin: 'assist-view', key: 'openedFor' } as const, null)
 
 type Engine = EngineInterface
-type Ran = { ok: true; out: unknown } | { ok: false; reason: string }
+type AgendaResult = { ok: true; out: unknown } | { ok: false; reason: string }
 
 // --- agenda.py ---------------------------------------------------------------------------------------------------------
 
@@ -41,36 +46,104 @@ function lastLines(text: string): string {
   return text.trim().split('\n').slice(-2).join(' ').slice(0, REASON_CHARS)
 }
 
-/** Runs agenda.py with these arguments. A refusal comes back as its reason, as does a script that can't be run. */
-async function agenda($: Engine, args: string[]): Promise<Ran> {
-  const session = await $.session.id()
-  let reason = 'agenda.py not found beside the assist view'
-  for (const script of scriptsOf($.plugin.root)) {
-    if (!(await $.fs.exists(script))) {
-      continue
-    }
-    for (const python of ['python3', '/usr/bin/python3']) {
-      let run
-      try {
-        run = await $.process.run([python, script, ...args], {
-          env: { CLAUDE_CODE_SESSION_ID: session },
-          timeoutMs: 20_000,
-        })
-      } catch (thrown) {
-        reason = lastLines(String(thrown))
-        continue
+let python: string | undefined
+
+/** The first python3 that runs, found once. The search tries a harmless `--version`, so a change that started and
+ *  then failed or timed out is never run a second time under another interpreter. */
+async function interpreter($: Engine): Promise<string | undefined> {
+  for (const candidate of python ? [] : ['python3', '/usr/bin/python3']) {
+    try {
+      if ((await $.process.run([candidate, '--version'], { timeoutMs: 10_000 })).exitCode === 0) {
+        python = candidate
+        break
       }
-      if (run.exitCode !== 0) {
-        return { ok: false, reason: lastLines(run.stderr || run.stdout) || `agenda.py exited ${run.exitCode}` }
-      }
-      try {
-        return { ok: true, out: JSON.parse(run.stdout) }
-      } catch {
-        return { ok: false, reason: `agenda.py printed what isn't JSON: ${lastLines(run.stdout)}` }
-      }
+    } catch {
+      // Not there, or not runnable: try the next.
     }
   }
-  return { ok: false, reason }
+  return python
+}
+
+/** Runs agenda.py with these arguments, once. A refusal comes back as its reason, as does a script that can't run. */
+async function agenda($: Engine, args: AgendaArgs): Promise<AgendaResult> {
+  const runner = await interpreter($)
+  if (!runner) {
+    return { ok: false, reason: 'python3 not found' }
+  }
+  let script: string | undefined
+  for (const candidate of scriptsOf($.plugin.root)) {
+    if (await $.fs.exists(candidate)) {
+      script = candidate
+      break
+    }
+  }
+  if (!script) {
+    return { ok: false, reason: 'agenda.py not found beside the assist view' }
+  }
+  let run
+  try {
+    run = await $.process.run([runner, script, ...args], {
+      env: { CLAUDE_CODE_SESSION_ID: await $.session.id() },
+      timeoutMs: 20_000,
+    })
+  } catch (thrown) {
+    return { ok: false, reason: lastLines(String(thrown)) }
+  }
+  if (run.exitCode !== 0) {
+    return { ok: false, reason: lastLines(run.stderr || run.stdout) || `agenda.py exited ${run.exitCode}` }
+  }
+  try {
+    return { ok: true, out: JSON.parse(run.stdout) }
+  } catch {
+    return { ok: false, reason: `agenda.py printed what isn't JSON: ${lastLines(run.stdout)}` }
+  }
+}
+
+// --- the assistant session ---------------------------------------------------------------------------------------------
+
+async function inAssistant($: Engine): Promise<boolean> {
+  return holdsAgenda(await read($, view), await $.session.id())
+}
+
+/** Queues words in this session. A hook that holds the turn, as a command's does, can't submit, so the words go in
+ *  once it is done. */
+function submitSoon($: Engine, text: string, asUser: boolean): void {
+  $.clock.after(0, () => void $.prompt.submit(asUser ? { text, asUser: true } : { text }))
+}
+
+/** Where words for the assistant went: into this session, which is the assistant; to it in another session; or
+ *  nowhere, as no assistant runs or it didn't take the message. */
+type Delivery = 'here' | 'sent' | 'unreachable'
+
+async function tellAssistant($: Engine, here: { text: string; asUser: boolean }, elsewhere: string): Promise<Delivery> {
+  const current = await read($, view)
+  if (holdsAgenda(current, await $.session.id())) {
+    submitSoon($, here.text, here.asUser)
+    return 'here'
+  }
+  const assistant = current?.assistant
+  if (!assistant?.session || !assistant.up) {
+    return 'unreachable'
+  }
+  const sent = await $.session.send({ to: { sessionId: assistant.session }, text: elsewhere })
+  return sent.isDelivered ? 'sent' : 'unreachable'
+}
+
+/** Hands the assistant session the jots made while no assistant could take them. Only that session takes them from
+ *  the store, so each goes to it once. */
+async function handOverHeldJots($: Engine): Promise<void> {
+  const keys = (await $.store.keys()).filter(key => key.startsWith(HELD_JOT))
+  const jots: string[] = []
+  for (const key of keys) {
+    const words = await $.store.get(key)
+    await $.store.delete(key)
+    if (typeof words === 'string') {
+      jots.push(`item ${key.slice(HELD_JOT.length)}, "${words}"`)
+    }
+  }
+  if (jots.length > 0) {
+    submitSoon($, `I jotted these while you were away: ${jots.join('; ')}. Set their times from my words, where they name one.`, true)
+  }
 }
 
 // --- keeping it current ------------------------------------------------------------------------------------------------
@@ -104,10 +177,8 @@ async function refreshOnce($: Engine): Promise<void> {
   const ran = await agenda($, ['view'])
   if (ran.ok) {
     await update($, view, () => ran.out as View)
-    await update($, error, () => null)
-  } else {
-    await update($, error, () => ran.reason)
   }
+  await update($, error, () => (ran.ok ? null : ran.reason))
   const current = await read($, view)
 
   const every = current?.assistant.session ? POLL_MS : IDLE_POLL_MS
@@ -117,32 +188,47 @@ async function refreshOnce($: Engine): Promise<void> {
     pollingEvery = every
   }
 
-  // Open the pane by itself once in the assistant session.
   const session = await $.session.id()
-  if (current?.assistant.session === session && (await read($, openedFor)) !== session) {
+  if (!ran.ok || !holdsAgenda(current, session)) {
+    return
+  }
+  await handOverHeldJots($)
+  // Open the pane by itself once in the assistant session.
+  if ((await read($, openedFor)) !== session) {
     await update($, openedFor, () => session)
     void $.ui.open({ id: PANE, title: TITLE })
   }
 }
 
-async function isAssistant($: Engine): Promise<boolean> {
-  const current = await read($, view)
-  return !!current?.assistant.session && current.assistant.session === (await $.session.id())
-}
-
 // --- presses -----------------------------------------------------------------------------------------------------------
 
-async function settle($: Engine, ran: Ran, done: Outcome): Promise<void> {
-  await update($, outcome, () => (ran.ok ? done : { text: ran.reason, isRefusal: true, undo: null }))
-  await refresh($)
+/** A press in flight; another press waits for none and is dropped, so a double click changes the agenda once. */
+let pressing = false
+
+async function runChange($: Engine, args: AgendaArgs, done: Outcome): Promise<void> {
+  if (pressing) {
+    return
+  }
+  pressing = true
+  try {
+    const ran = await agenda($, args)
+    await update($, outcome, () => (ran.ok ? done : { text: ran.reason, isRefusal: true, undo: null }))
+    await refresh($)
+    if (ran.ok && mayOweReminder(args)) {
+      await wakeIfDue($, args[1] ?? '')
+    }
+  } finally {
+    pressing = false
+  }
 }
 
-async function change($: Engine, made: Change): Promise<void> {
-  await settle($, await agenda($, made.args), { text: made.said, isRefusal: false, undo: made.undo })
-}
-
-async function undo($: Engine, args: string[]): Promise<void> {
-  await settle($, await agenda($, args), { text: 'Undone.', isRefusal: false, undo: null })
+/** Wakes the assistant when the item's reminder is due now, so it goes out without waiting for the next beat. */
+async function wakeIfDue($: Engine, id: string): Promise<void> {
+  const due = await agenda($, ['due'])
+  const isDue = due.ok && Array.isArray(due.out) && due.out.some(entry => (entry as { id?: unknown }).id === id)
+  if (isDue) {
+    await tellAssistant($, { text: WAKE, asUser: false }, WAKE)
+  }
 }
 
 async function ask($: Engine, words: string): Promise<void> {
@@ -150,25 +236,21 @@ async function ask($: Engine, words: string): Promise<void> {
   void $.prompt.submit({ text: words, asUser: true })
 }
 
-async function showItem($: Engine, id: string | null): Promise<void> {
-  await update($, shown, () => id)
-}
-
 async function openPane($: Engine): Promise<boolean> {
-  const opened = await $.ui.open({ id: PANE, title: TITLE })
-  return opened.isPlaced
+  return (await $.ui.open({ id: PANE, title: TITLE })).isPlaced
 }
 
 // --- /jot --------------------------------------------------------------------------------------------------------------
 
 const JOT_USAGE =
-  'Usage: /jot <what to do>. Start with note:, link:, waiting: or heads-up: for another kind; ' +
-  'a time in the words goes to the assistant to set.'
+  'Usage: /jot <what to do>. Start with note:, link:, waiting: or heads-up: for another kind. ' +
+  'The assistant reads a to-do or waiting-on for a time to set.'
 
-/** Adds the jot at once. When its words name a time, the assistant session reads it: as the user's words when this
- *  is that session, or as a message from this plugin when it is another. */
-async function jot($: Engine, words: string): Promise<CommandRunResult> {
-  const made = readJot(words)
+/** Adds the jot at once. A to-do or waiting-on then goes to the assistant session to read for a time: as the user's
+ *  words when this is that session, or as a message from this plugin when it is another. When no assistant can take
+ *  it, the store holds it for the next one. */
+async function jot($: Engine, typed: string): Promise<CommandRunResult> {
+  const made = readJot(typed)
   if (!made) {
     return { text: JOT_USAGE, isTextDisplayOnly: true }
   }
@@ -179,31 +261,20 @@ async function jot($: Engine, words: string): Promise<CommandRunResult> {
   const id = (added.out as { id: string }).id
   await refresh($)
   const line = `Jotted ${id}: ${made.title}.`
-  if (!made.hasTime) {
+  if (!mayHoldTime(made.kind)) {
     return { text: line, isTextDisplayOnly: true }
   }
-  const assistant = (await read($, view))?.assistant
-  if (await isAssistant($)) {
-    // This hook holds the turn a prompt would wait on, so the words go in once the command is done.
-    const ask = `I jotted item ${id}, "${words.trim()}". Set its time from my words.`
-    $.clock.after(0, () => void $.prompt.submit({ text: ask, asUser: true }))
-    return { text: line, isTextDisplayOnly: true }
+  const delivery = await tellAssistant(
+    $,
+    { text: `I jotted item ${id}, "${made.words}". Set its time from my words, if they name one.`, asUser: true },
+    `assist jot: the user jotted item ${id} in another session, in their words: "${made.words}". ` +
+      'Set its time from them, if they name one (the assist skill\'s reference/assistant.md, The view).',
+  )
+  if (delivery === 'unreachable') {
+    await $.store.set(`${HELD_JOT}${id}`, made.words)
+    return { text: `${line} No assistant is running; the next one reads it for a time.`, isTextDisplayOnly: true }
   }
-  if (!assistant?.session || !assistant.up) {
-    return { text: `${line} The assistant is down, so tell it the time when it's back.`, isTextDisplayOnly: true }
-  }
-  const sent = await $.session.send({
-    to: { sessionId: assistant.session },
-    text:
-      `assist jot: the user jotted item ${id} in another session, in their words: "${words.trim()}". ` +
-      'Set its time from them (the assist skill\'s reference/assistant.md, Jots).',
-  })
-  return {
-    text: sent.isDelivered
-      ? `${line} The assistant sets its time.`
-      : `${line} The assistant couldn't be reached (${sent.reason}), so tell it the time.`,
-    isTextDisplayOnly: true,
-  }
+  return { text: delivery === 'sent' ? `${line} The assistant reads it for a time.` : line, isTextDisplayOnly: true }
 }
 
 // --- the module --------------------------------------------------------------------------------------------------------
@@ -232,7 +303,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
-    if (await isAssistant($)) {
+    if (await inAssistant($)) {
       void refresh($)
     }
 
@@ -242,13 +313,13 @@ export const register: Register = on => {
   on('command.run', { command: 'assist-view' }, async $ => {
     await refresh($)
     const current = await read($, view)
+    const failure = await read($, error)
     const isPlaced = await openPane($)
-    if (!current) {
-      return { text: `The agenda can't be read: ${(await read($, error)) ?? 'no reason given'}` }
+    if (!current || failure) {
+      return { text: `The agenda can't be read: ${failure ?? 'no reason given'}`, isTextDisplayOnly: true }
     }
-    const { overdue, sessions, asks, today } = current.counts
-    const summary = `${overdue} overdue, ${plural(sessions, 'session')} waiting, ${plural(asks, 'ask')}, ${today} today`
-    return { text: isPlaced ? `Agenda open: ${summary}.` : `${summary}.`, isTextDisplayOnly: true }
+    const counts = countsLine(current) || 'nothing open'
+    return { text: isPlaced ? `Agenda open: ${counts}.` : `${counts}.`, isTextDisplayOnly: true }
   })
 
   on('command.run', { command: 'jot' }, async ($, e) => jot($, e.args))
@@ -258,31 +329,25 @@ export const register: Register = on => {
     const current = await read($, view)
     const failure = await read($, error)
     const picked = await read($, shown)
-    const { Box, Text } = ui
-    if (!current) {
-      return (
-        <Box flexDirection="column" paddingX={1}>
-          <Text dimColor>The agenda hasn't been read yet.</Text>
-          {failure && <Text color="error">{failure}</Text>}
-        </Box>
-      )
+    if (!current || failure) {
+      return drawUnread(ui, current, failure)
     }
     if (e.props.placement === 'widget') {
       return drawWidget(ui, current, picked)
     }
-    const d: Do = {
-      change: made => change($, made),
+    const presses: Presses = {
+      change: (made: Change) => runChange($, made.args, { text: made.said, isRefusal: false, undo: made.undo }),
+      undo: args => runChange($, args, { text: 'Undone.', isRefusal: false, undo: null }),
       ask: words => ask($, words),
-      show: id => showItem($, id),
-      undo: args => undo($, args),
+      show: async id => void (await update($, shown, () => id)),
     }
-    return drawPane(ui, d, {
+    return drawPane(ui, presses, {
       view: current,
+      today: todayOf(current),
       shown: picked,
       outcome: await read($, outcome),
-      error: failure,
-      inAssistant: current.assistant.session === (await $.session.id()),
-      isTerminal: e.surface === 'terminal',
+      inAssistant: holdsAgenda(current, await $.session.id()),
+      hasPointer: e.surface === 'desktop' || e.surface === 'vscode',
     })
   })
 
@@ -292,6 +357,6 @@ export const register: Register = on => {
     if (e.props.hasSurvey || !current?.assistant.session) {
       return next(e)
     }
-    return drawBand($.ui.resolve(e), current, async () => void (await openPane($)))
+    return drawBand($.ui.resolve(e), current, await read($, error), async () => void (await openPane($)))
   })
 }

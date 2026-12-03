@@ -14,7 +14,7 @@ description: Make this long-running session on the devbox the user's assistant. 
 | anything the user says in the assistant session | `reference/assistant.md`, Talking to the user | the agenda changed, or an answer from it |
 | `brief` | `reference/brief.md` | a morning brief now, whatever the time |
 | `setup` | `reference/setup.md` | the settings file, the connectors checked, the user's Slack ids, the view installed |
-| `/jot <words>` in any session, and presses in the pane | `reference/assistant.md`, The view | an item added at once; a time in the words, or a draft, handled in the assistant session |
+| `/jot <words>` in any session, and presses in the pane | `reference/assistant.md`, The view | an item added at once, a jotted to-do or waiting-on read for a time, a draft |
 
 `reference/sweep.md` says how a sweep runs: a Haiku agent reads the sources, a Sonnet agent judges what it found, and `agenda.py apply` applies the result in one step.
 
