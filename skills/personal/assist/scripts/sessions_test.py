@@ -37,13 +37,13 @@ class DevboxTestCase(AgendaTestCase):
                           statusUpdatedAt=millis(since), name="Polaris readiness", cwd="/home/u/Dev/polaris",
                           **fields)
 
-    def goal(self, slug: str, phase: str = "active", **questions) -> Path:
+    def goal(self, slug: str, phase: str = "active", owner: str | None = None, **questions) -> Path:
         workspace = self.root / "workspace"
         self.workspaces.write_text(f"{workspace}\n")
         file = workspace / ".deliver" / "goals" / slug / "goal.json"
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(json.dumps({"slug": slug, "phase": phase, "statement": "Get Polaris production ready",
-                                    "questions": questions}))
+                                    "questions": questions, **({"owner": owner} if owner else {})}))
         return file
 
 
@@ -175,6 +175,52 @@ class CurrentWork(DevboxTestCase):
             "goals": [{"goal": "polaris-ready", "statement": "Get Polaris production ready"}],
             "sessions": [{"name": "Polaris readiness", "repository": "/home/u/Dev/polaris"}],
         })
+
+
+PAGE = "https://claude.ai/code/session_01ABC"
+
+
+class PaneWork(DevboxTestCase):
+    """What the pane's Know column draws of the current work, and which session a session's or goal's to-do is in."""
+
+    def test_goals_and_the_sessions_at_work(self):
+        self.goal("polaris-ready", owner="work-1", q1=question("PDF or JSON for web notices?"))
+        self.goal("orion-ready", owner="gone")
+        self.goal("done-one", phase="done")
+        self.session_file("work-1", os.getpid(), name="Polaris readiness", cwd="/home/u/Dev/polaris", status="busy",
+                          bridgeSessionId="session_01ABC")
+        self.session_file("work-2", os.getpid(), name="Quiet one", cwd="/home/u/Dev/quiet", status="idle")
+        self.session_file("work-3", DEAD_PID, name="Old work", cwd="/home/u/Dev/old", status="busy")
+        self.assertEqual(self.ok("view")["work"], {
+            "goals": [
+                {"slug": "orion-ready", "statement": "Get Polaris production ready", "state": "running",
+                 "session": None},
+                {"slug": "polaris-ready", "statement": "Get Polaris production ready", "state": "waits",
+                 "session": {"name": "Polaris readiness", "link": PAGE}},
+            ],
+            "sessions": [{"name": "Polaris readiness", "repository": "/home/u/Dev/polaris", "status": "busy",
+                          "link": PAGE}],
+            "idle": 1,
+        })
+
+    def test_which_session_each_session_and_goal_is_in(self):
+        self.goal("prod-release", owner="work-1", q1=question("Promote test to prod?"))
+        self.session_file("work-1", os.getpid(), name="Jolstad memorial pages question", cwd="/home/u/Dev/mp",
+                          bridgeSessionId="session_01ABC")
+        self.session_file("work-2", os.getpid(), cwd="/home/u/Dev/unnamed")
+        self.assertEqual(self.ok("view")["homes"], {
+            "goal:prod-release": {"name": "Jolstad memorial pages question", "link": PAGE},
+            "session:work-1": {"name": "Jolstad memorial pages question", "link": PAGE},
+            "session:work-2": {"name": "unnamed", "link": None},
+        })
+
+    def test_an_unreadable_sessions_folder_leaves_the_work_empty(self):
+        self.sessions.chmod(0)
+        try:
+            view = self.ok("view")
+        finally:
+            self.sessions.chmod(0o755)
+        self.assertEqual((view["work"]["sessions"], view["homes"]), ([], {}))
 
 
 if __name__ == "__main__":

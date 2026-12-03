@@ -130,13 +130,24 @@ def share(agenda: dict, session: str | None, start: datetime, end: datetime) -> 
     return {"usd": round(usd, 4), "percent": round(usd / price, 2) if price else None}
 
 
-def over_cap(agenda: dict, now: datetime, tz: tzinfo, session: str | None, cap: float) -> float | None:
-    """The percent of the weekly limit the assistant spent today when it is at or over the cap, else None. Until a
-    percent is priced the cap can't be told, and the transcripts aren't read."""
+def today(agenda: dict, now: datetime, tz: tzinfo, session: str | None) -> float | None:
+    """The percent of the weekly limit the assistant spent today, recorded in the agenda for the pane, or None until a
+    percent is priced; until then the transcripts aren't read."""
     if not agenda["usage"].get("usdPerPercent"):
         return None
     percent = share(agenda, session, _midnight(now.date(), tz), now)["percent"]
-    return percent if percent is not None and percent >= cap else None
+    if percent is not None:
+        agenda["usage"]["today"] = {"at": iso(now), "percent": percent}
+    return percent
+
+
+def seen(agenda: dict, now: datetime, tz: tzinfo, cap: float) -> dict:
+    """What the last beat found the assistant spent today, as the pane draws it beside the cap. A record from an
+    earlier day says nothing of today."""
+    found = agenda["usage"].get("today") or {}
+    if not found or parse_moment(found["at"], tz).date() != now.date():
+        found = {}
+    return {"percent": found.get("percent"), "cap": cap, "at": found.get("at")}
 
 
 def _same_week(a: datetime, b: datetime) -> bool:

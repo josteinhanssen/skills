@@ -127,7 +127,11 @@ def _apply(args, config, now):
 
 def _view(args, config, now):
     with _reading() as agenda:
-        return view.build(agenda, now, config.timezone, owner.status(agenda))
+        span = clock.calendar(agenda, now, config, _working(agenda, config))
+        span["events"] = view.events_between(agenda, config.timezone, span["from"], span["to"])
+        pane = {"calendar": span, **current_work.for_pane(agenda),
+                "spend": spend.seen(agenda, now, config.timezone, config.cap_percent)}
+        return view.build(agenda, now, config.timezone, owner.status(agenda), pane)
 
 
 def _due(args, config, now):

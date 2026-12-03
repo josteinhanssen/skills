@@ -131,6 +131,17 @@ class Cap(SpendTestCase):
         self.assertEqual(hour["capped"], {"percent": 3.0, "cap": 3})
         self.assertIn("sweep", hour)
 
+    def test_the_view_shows_what_the_last_beat_found_spent_today(self):
+        self.assertEqual(self.ok("view")["spend"], {"percent": None, "cap": 3, "at": None})
+        self.calibrate()
+        self.transcript(ASSISTANT, at("08:00", DAY_TWO), "claude-sonnet-5-5", {"input_tokens": M})
+        self.become_assistant()
+        self.ok("heartbeat", "recurring", "--cron-id", "c1", now=at("09:00", DAY_TWO))
+        self.ok("briefed", now=at("09:00", DAY_TWO))
+        self.run_agenda("tick", now=at("09:45", DAY_TWO))
+        self.assertEqual(self.ok("view", now=at("09:50", DAY_TWO))["spend"],
+                         {"percent": 1.0, "cap": 3, "at": at("09:45", DAY_TWO)})
+
     def test_under_the_cap_sweeps_each_period(self):
         self.calibrate()
         self.become_assistant()

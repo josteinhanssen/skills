@@ -206,6 +206,9 @@ class WorkingDays:
     def is_working(self, day: date) -> bool:
         return day.weekday() < 5 and day not in self._holidays(day.year) and day not in self._days_off
 
+    def holidays(self, year: int) -> set[date]:
+        return self._holidays(year)
+
     def add(self, start: date, count: int) -> date:
         """The day `count` working days after `start`."""
         day = start

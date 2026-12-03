@@ -42,6 +42,31 @@ def describe(agenda: dict) -> dict:
     }
 
 
+def for_pane(agenda: dict) -> dict:
+    """The current work as the pane draws it, and which session each session's and goal's to-do is in.
+
+    `work` holds the goals that aren't done, each with whether it waits for the user and the session that drives it,
+    and the live sessions that are busy or waiting, with how many others sit idle. `homes` names, for each live
+    session (`session:<id>`) and each goal whose session is live (`goal:<slug>`), the session as the sidebar shows it
+    and its page on claude.ai, if it has one. What can't be read is left out."""
+    try:
+        live = sessions.others(owner.current(agenda))
+    except OSError:
+        live = []
+    home = {s.id: {"name": s.label, "link": s.link} for s in live}
+    found = sorted((g for g in goals.read_goals()[0] if not g.done), key=lambda g: g.slug)
+    work = {
+        "goals": [{"slug": g.slug, "statement": g.statement, "state": "waits" if g.questions else "running",
+                   "session": home.get(g.owner) if g.owner else None} for g in found],
+        "sessions": [{"name": s.label, "repository": s.cwd, "status": s.status, "link": s.link}
+                     for s in sorted(live, key=lambda s: (s.label, s.cwd)) if s.status != "idle"],
+        "idle": sum(1 for s in live if s.status == "idle"),
+    }
+    homes = {**{f"goal:{g.slug}": home[g.owner] for g in found if g.owner in home},
+             **{f"session:{sid}": found_home for sid, found_home in home.items()}}
+    return {"work": work, "homes": homes}
+
+
 def _topic(topic: str) -> str:
     topic = topic.strip()
     if not topic or "\n" in topic:

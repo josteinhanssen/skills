@@ -132,7 +132,9 @@ class _Beat:
     def _sweeps(self) -> dict:
         if not self.settings.sources:
             return {}
-        spent = spend.over_cap(self.agenda, self.now, self.settings.timezone, self.session, self.settings.cap_percent)
+        spent = spend.today(self.agenda, self.now, self.settings.timezone, self.session)
+        if spent is not None and spent < self.settings.cap_percent:
+            spent = None
         gap = (CAPPED_GAP if spent is not None else self.period) - self.period / 2  # a beat may fire a little early
         due = [source for source in self.settings.sources if self.now - self._checked(source) >= gap]
         if not due:

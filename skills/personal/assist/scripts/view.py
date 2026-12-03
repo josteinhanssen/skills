@@ -3,6 +3,9 @@
 Sections, in order: overdue to-dos; today's to-dos and events; sessions that wait on the user; other asks; waiting-ons;
 heads-ups; and what is upcoming after today. Notes, links and snoozed items are lists of their own. `next` is the
 event in progress, or else the next one with a time of day.
+
+The pane adds what it draws beside the agenda (`pane`): the calendar around now with the events in its span, the
+current work, which session each session's and goal's to-do is in, and today's spend.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ NEWEST_FIRST = {"headsUps"}
 LOG_LENGTH = 20
 
 
-def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict) -> dict:
+def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict, pane: dict | None = None) -> dict:
     placed: dict[str, list] = {name: [] for name in SECTIONS}
     lists: dict[str, list[dict]] = {name: [] for name in LISTS.values()}
     snoozed = []
@@ -45,7 +48,20 @@ def build(agenda: dict, now: datetime, tz: tzinfo, assistant: dict) -> dict:
         "sources": sources,
         "failing": sorted(name for name, state in sources.items() if not state["ok"]),
         "log": agenda["log"][::-1][:LOG_LENGTH],
+        **(pane or {}),
     }
+
+
+def events_between(agenda: dict, tz: tzinfo, first: str, last: str) -> list[dict]:
+    """The open events that start from the day `first` to the day `last`, in time order, as the pane's calendar draws
+    them. `calendars` names the calendars each is in; an event the user entered is in none."""
+    found = []
+    for item in filter(items.is_open, agenda["items"].values()):
+        if item["kind"] == "event" and first <= item["start"][:10] <= last:
+            found.append((items.event_span(item, tz)[0], items.numeric(item["id"]), item))
+    return [{"id": item["id"], "title": item["title"], "start": item["start"],
+             **({"end": item["end"]} if "end" in item else {}), "calendars": []}
+            for *_, item in sorted(found, key=lambda e: e[:2])]
 
 
 def _place(item: dict, now: datetime, tz: tzinfo) -> tuple[str, datetime] | None:

@@ -385,6 +385,39 @@ class Clock(AgendaTestCase):
         self.refused("off", "2026-01-01", "2028-01-01")
 
 
+class PaneCalendar(AgendaTestCase):
+    """What the pane's When column draws: the holidays and days off around the months it shows, whether now is
+    working hours, and the events in that span."""
+
+    def test_the_span_runs_from_last_month_to_the_end_of_next_month(self):
+        calendar = self.ok("view")["calendar"]
+        self.assertEqual((calendar["from"], calendar["to"]), ("2026-11-01", "2027-01-31"))
+
+    def test_holidays_have_their_names_and_days_off_are_listed(self):
+        self.ok("off", "2026-12-21", "2026-12-23")
+        self.ok("off", "2027-03-01")
+        calendar = self.ok("view")["calendar"]
+        self.assertEqual(calendar["holidays"], {"2026-12-25": "Christmas Day", "2026-12-26": "Boxing Day",
+                                                "2027-01-01": "New Year's Day"})
+        self.assertEqual(calendar["daysOff"], ["2026-12-21", "2026-12-22", "2026-12-23"])
+
+    def test_now_is_working_hours_quiet_hours_or_a_day_off(self):
+        self.ok("off", "2026-12-04")
+        self.assertEqual(self.ok("view")["calendar"]["hours"], "working")
+        self.assertEqual(self.ok("view", now=at("19:00"))["calendar"]["hours"], "quiet")
+        self.assertEqual(self.ok("view", now=at("10:00", "2026-12-05"))["calendar"]["hours"], "quiet")
+        self.assertEqual(self.ok("view", now=at("10:00", "2026-12-04"))["calendar"]["hours"], "dayOff")
+
+    def test_the_events_in_the_span(self):
+        review = self.add("event", "Design review", "--start", at("13:00", "2026-12-10"),
+                          "--end", at("14:00", "2026-12-10"))
+        self.add("event", "Far off", "--start", at("13:00", "2027-03-10"))
+        self.assertEqual(self.ok("view")["calendar"]["events"], [
+            {"id": review, "title": "Design review", "start": at("13:00", "2026-12-10"),
+             "end": at("14:00", "2026-12-10"), "calendars": []},
+        ])
+
+
 class Config(AgendaTestCase):
     def test_the_defaults(self):
         config = self.ok("config")["settings"]

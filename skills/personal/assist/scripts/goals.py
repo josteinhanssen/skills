@@ -26,6 +26,7 @@ class Goal:
     statement: str
     done: bool
     questions: tuple[Question, ...]  # the open ones
+    owner: str | None = None  # the id of the session that drives the goal
 
 
 def workspaces_file() -> Path:
@@ -57,5 +58,7 @@ def read_goals() -> tuple[list[Goal], list[str]]:
 def _goal(record: dict) -> Goal:
     open_questions = tuple(Question(qid, str(q["title"]), str(q.get("askedAt", "")))
                            for qid, q in record.get("questions", {}).items() if q.get("status") == "open")
+    owner = record.get("owner")
     return Goal(slug=str(record["slug"]), statement=str(record.get("statement") or "")[:STATEMENT_LIMIT],
-                done=record.get("phase") == "done", questions=open_questions)
+                done=record.get("phase") == "done", questions=open_questions,
+                owner=owner if isinstance(owner, str) and owner else None)
