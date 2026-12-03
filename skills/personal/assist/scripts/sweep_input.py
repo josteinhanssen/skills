@@ -33,7 +33,7 @@ def prepare(agenda: dict, now: datetime, settings: Settings, working: WorkingDay
     first = clock.clock(agenda, now, settings, working)["briefSince"]
     given = {
         "now": iso(now), "timezone": str(settings.timezone),
-        "sources": {s: {"since": agenda["sources"].get(s, {}).get("readUpTo", first)} for s in sources},
+        "sources": {s: _from(agenda["sources"].get(s, {}).get("readUpTo", first)) for s in sources},
         "slack": settings.slack,
         "work": current_work.describe(agenda),
         "open": [{key: item[key] for key in ("id", "kind", "title", "createdAt", "sources")}
@@ -43,6 +43,11 @@ def prepare(agenda: dict, now: datetime, settings: Settings, working: WorkingDay
     folder = _new_folder(state / "sweeps", now)
     (folder / "input.json").write_text(json.dumps(given, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"dir": str(folder), "sources": sources}
+
+
+def _from(since: str) -> dict:
+    """Where a source's reading starts, also in Unix seconds, which Slack's search takes."""
+    return {"since": since, "sinceUnix": int(datetime.fromisoformat(since).timestamp())}
 
 
 def _new_folder(root: Path, now: datetime) -> Path:

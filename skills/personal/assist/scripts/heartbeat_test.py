@@ -259,8 +259,8 @@ class SweepInput(TickTestCase):
         given = json.loads((folder / "input.json").read_text())
         self.assertEqual((given["now"], given["timezone"], given["slack"]), (TODAY, "Europe/Oslo",
                                                                              {"userId": "U01", "selfDm": "D01"}))
-        self.assertEqual(given["sources"], {"slack": {"since": at("08:30")},
-                                            "linear": {"since": at("18:00", "2026-12-01")}})
+        self.assertEqual(given["sources"], {"slack": {"since": at("08:30"), "sinceUnix": 1796196600},
+                                            "linear": {"since": at("18:00", "2026-12-01"), "sinceUnix": 1796144400}})
         self.assertEqual(given["open"], [{"id": reply, "kind": "todo", "title": "Reply to Kari", "createdAt": TODAY,
                                           "sources": [{"source": "slack", "ref": "C1/1.0", "link": LINK}]}])
         self.assertEqual(given["work"]["topics"], ["Atex allowlist"])
