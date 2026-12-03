@@ -45,6 +45,24 @@ def prepare(agenda: dict, now: datetime, settings: Settings, working: WorkingDay
     return {"dir": str(folder), "sources": sources}
 
 
+def folder_of(result: str, state: Path) -> dict:
+    """What the journal reads from the sweep folder a result file is in: the folder's name, its input and the
+    reader's candidates. Nothing for stdin or for a file outside the sweeps' folders."""
+    if result == "-":
+        return {}
+    folder = Path(result).resolve().parent
+    if folder.parent != (state / "sweeps").resolve():
+        return {}
+    return {"folder": folder.name, "given": _json(folder / "input.json"), "found": _json(folder / "candidates.json")}
+
+
+def _json(file: Path) -> object:
+    try:
+        return json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def _from(since: str) -> dict:
     """Where a source's reading starts, also in Unix seconds, which Slack's search takes."""
     return {"since": since, "sinceUnix": int(datetime.fromisoformat(since).timestamp())}

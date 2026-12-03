@@ -57,8 +57,8 @@ def _journal(directory: Path, entries: list[dict]) -> None:
     reported and doesn't fail it."""
     try:
         journal.write(directory, entries)
-    except OSError as error:
-        print(f"agenda: the journal couldn't be written ({error})", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - whatever went wrong, the saved change stands
+        print(f"agenda: the journal couldn't be written ({type(error).__name__}: {error})", file=sys.stderr)
 
 
 def _read(file: Path) -> dict:
