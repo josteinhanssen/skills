@@ -15,7 +15,7 @@ Amends [0008](0008-assistant-session.md).
 - **Many calendars, merged into one.** An event in two calendars, by its UID, is one event that keeps both labels.
 - **Only the work calendar makes days off.** Its all-day out-of-office days are the user's days off, replaced for the span read, as 0008 has it. Events in the other calendars show in the pane, the band and the brief, but a family business holiday doesn't stop the sweeps.
 - **Two horizons.** Events in the next 14 days become agenda items, as 0008 planned. The heartbeat's merged copy covers the span the pane's month grid steps over, from the first of last month to the end of next month, so the grid has whole months without filling the agenda and the journal with every stand-up.
-- **The judge sees each new or changed event once.** The heartbeat hands it to the sweep's judge with the current work and the open items; a recurring series goes once. The judge says whether the event relates to an open item or the current work, and whether it is a routine event. The pane links related ones both ways and draws routine ones quieter. Judging adds no to-dos and sets no reminders.
+- **The judge sees each new or changed event once.** The heartbeat hands it to the sweep's judge with the current work and the open items; a recurring series goes once. A change is a new title: a moved event is the same event. The judge says whether the event relates to an open item or the current work, and whether it is a routine event. The pane links related ones both ways and draws routine ones quieter. Judging adds no to-dos and sets no reminders.
 - **Repeats are expanded by our own code.** A standard-library expander covers the rules Outlook and iCloud emit, over the window the grid shows: daily, weekly, monthly and yearly repeats with an interval, weekdays, a count or an end date, skipped dates, moved occurrences, and Windows time-zone names. Its tests run against calendars written by hand in Outlook's and iCloud's shapes; it is checked once against the user's real calendars, and nothing from them is committed.
 
 ## Considered options
@@ -29,4 +29,5 @@ Amends [0008](0008-assistant-session.md).
 
 - If the work calendar's feed carries no out-of-office status, days off come only from the user's own marks.
 - Outlook mail still waits on the connector's consent.
+- Events are judged in a sweep, so a setup that sweeps no source, or an event that comes and goes outside working hours, is never judged.
 - How soon a change shows depends on how often Outlook and iCloud refresh what a link serves, as well as on the sweep period.

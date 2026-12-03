@@ -2,9 +2,9 @@
 
 The tick names the sources whose sweep is due: Slack, Linear and Outlook mail. It reads the devbox's sessions and goals and the user's calendars itself. Slack is read through search, which covers every channel the user can see; reading each channel would cost a call per channel on every sweep. Two fresh agents do the reading, so the session's context holds none of it: a Haiku reader that collects what is new, and a Sonnet judge that decides what becomes an item. They work in a folder that `agenda.py` makes for the sweep, and the session applies the result in one step.
 
-1. `AGENDA sweep-input <sources>`. It prints `dir`, the sweep's folder, with `input.json` in it.
+1. `AGENDA sweep-input <sources>`. It prints `dir`, the sweep's folder, with `input.json` in it, and `events`, how many calendar events wait for the judge.
 2. Launch the reader: the Agent tool with `model: "haiku"`, description "assist sweep: read", and the reader's brief below with `DIR` and `AGENDA` filled in. Wait for its one-line reply.
-3. When it found candidates, launch the judge the same way with `model: "sonnet"`, description "assist sweep: judge", and the judge's brief. Wait for its reply of up to four lines.
+3. When the reader wrote no `result.json`, skip the judge and take step 4's failure path; the events wait for the next sweep. Otherwise, when it found candidates or `events` is above 0, launch the judge the same way with `model: "sonnet"`, description "assist sweep: judge", and the judge's brief. Wait for its reply of up to four lines.
 4. `AGENDA apply DIR/result.json`. When it refuses, send the refusal to the judge (SendMessage to its agent id) to fix the file, and apply again. When it refuses a second time, or the reader wrote no `result.json`, mark the sources failed: write `{"swept": {"<source>": {"ok": false, "error": "<the reason, one line>"}}}` to `DIR/failed.json` and run `AGENDA apply DIR/failed.json`, so the journal still gets what the reader found. When `apply`'s `failed` shows a source at 2, tell the user in one line that it has failed twice in a row, and why.
 5. Write each `urgent:` line of the judge's reply in the session and push it. Sweeps run only in working hours, so these aren't quiet.
 6. Items the judge added may carry reminders, such as a note the user sent themselves. Run `AGENDA tick` once more and act on what it prints as the Heartbeat says, leaving out `sweep` and `brief`, which this turn is already doing.
@@ -63,4 +63,12 @@ The folder keeps message excerpts, so nothing from it goes into the session, the
 > - A title is one line of at most 120 characters, in English, with names and terms as the message has them. An item never holds the message's text.
 > - Every added item has the candidate's `source`, `ref` and `link`. Beyond those and the title, a todo may have `due` and `remind`, an event `start`, `end` and `remind`, a waiting `due`, a link `url`; a heads-up and a note have nothing more. `agenda.py apply` refuses the whole file for one field a kind doesn't take.
 >
-> Reply with at most four lines: the counts added, attached and closed, then one line `urgent: <title>` for each new todo that needs the user within two hours or that its sender marks urgent.
+> When `input.json` has `events`, mark every one in `result.json`'s `events` as `{"id", "routine"}`, plus `related` or `work` when it relates to something. These are the user's calendar events, at most 30 a sweep, each judged once and each repeating series (`repeats`) once; one you leave out is taken as neither routine nor related.
+>
+> - `routine` is true for an event that comes back as part of the week with nothing particular to it, such as a stand-up, a weekly team call, a regular 1:1, lunch or a focus block, and false for one with a purpose of its own.
+> - `related` is the `id` of an item in `relatable` the event is about or is the place to deal with: an event with the person a todo is about, or on the subject of a heads-up or note. Leave it out unless the titles make the link clear.
+> - `work` is the slug, name, identifier or topic of the part of `work` the event is about, spelled as `work` has it, when no item fits.
+>
+> An event becomes no item and gets no reminder; the marks only change how the user's calendar shows it.
+>
+> Reply with at most four lines: the counts added, attached, closed and events marked, then one line `urgent: <title>` for each new todo that needs the user within two hours or that its sender marks urgent.

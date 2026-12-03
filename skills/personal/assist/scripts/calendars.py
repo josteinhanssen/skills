@@ -7,6 +7,11 @@ pane's month grid steps over, merged by id across the calendars with every calen
 out-of-office days; and how each calendar went, with its failures in a row. `window` reads that file for a view, and
 `grid_events` gives the pane's month grid the calendars' events and the agenda's own together.
 
+A sweep's judge sees each event from now on once (`unjudged`), and each repeat once for its series: it marks the event
+routine or not, and names the open item or the part of the current work it relates to. The marks are kept by series
+with the title judged, so a renamed event is judged again, and the grid's events carry them. A moved event is the same
+event. Judging adds no item.
+
 The tick hands each new reading to `apply`. Events in the next 14 days become or update event items from the source
 `calendar`, and an item the calendar closed opens again when its event comes back. An open item whose event has left
 the calendar in that span closes, and the work calendar's days off replace the agenda's calendar days for the span
@@ -42,6 +47,8 @@ COPIES = "calendars"
 SOURCE = items.CALENDAR
 AHEAD = timedelta(days=14)
 REMOVED = "removed from your calendar"
+JUDGED_PER_SWEEP = 30
+BEYOND_READING = timedelta(days=366)  # past the end of any reading
 
 
 @dataclass(frozen=True)
@@ -112,21 +119,62 @@ def window(start: datetime, end: datetime, directory: Path | None = None) -> lis
 def grid_events(agenda: dict, own: list[dict], tz: tzinfo, first: str, last: str) -> list[dict]:
     """The events the pane's month grid draws from the day `first` to the day `last`, in time order: the agenda's own
     (`own`, as view.events_between gives them) and the calendars'. An event that is also an agenda item is drawn once,
-    as the item, with its calendars' labels in `calendars`; an event in the calendars alone keeps its calendar id."""
+    as the item, with its calendars' labels in `calendars`; an event in the calendars alone keeps its calendar id. Each
+    carries the judge's marks: `routine`, and what it relates to, an open item (`related`) or current work (`work`)."""
     start = moment_of(date.fromisoformat(first), tz)
     end = moment_of(date.fromisoformat(last) + timedelta(days=1), tz)
     left = {event["id"]: event for event in window(start, end)}
     drawn = []
     for event in own:
         item = agenda["items"].get(event["id"])
-        labels = [label for ref in (items.refs(item, SOURCE) if item else [])
-                  for label in left.pop(ref, {}).get("labels", [])]
-        drawn.append({**event, "calendars": list(dict.fromkeys(event["calendars"] + labels))})
+        refs = items.refs(item, SOURCE) if item else []
+        entries = [left.pop(ref) for ref in refs if ref in left]
+        labels = [label for entry in entries for label in entry.get("labels", [])]
+        key = series_of(entries[0]) if entries else (refs[0] if refs else None)
+        drawn.append({**event, "calendars": list(dict.fromkeys(event["calendars"] + labels)),
+                      **(_marks(agenda, key) if key else {})})
     for event in left.values():
         begins, ends = items.event_span(event, tz)
         drawn.append({"id": event["id"], "title": event["title"], "start": event["start"],
-                      **({"end": event["end"]} if ends > begins else {}), "calendars": event["labels"]})
+                      **({"end": event["end"]} if ends > begins else {}), "calendars": event["labels"],
+                      **_marks(agenda, series_of(event))})
     return sorted(drawn, key=lambda event: (moment_of(parse_when(event["start"], tz), tz), event["id"]))
+
+
+def series_of(event: dict) -> str:
+    """What the judge's marks are kept by: a repeat's series, so it is judged once, or the event's own id."""
+    return event.get("series") or event["id"]
+
+
+def unjudged(agenda: dict, state: Path, now: datetime) -> list[dict]:
+    """The events of the last reading that haven't ended and that the judge hasn't marked under their present title,
+    soonest first and at most JUDGED_PER_SWEEP: each with its series as `id`, its title, start and calendars, and
+    `repeats` for a repeat. A series' first occurrence that hasn't ended stands for it, so one moved occurrence with a
+    title of its own doesn't have the series judged again at every sweep."""
+    offered, seen = [], set()
+    for event in window(now, now + BEYOND_READING, state):
+        key = series_of(event)
+        if key in seen:
+            continue
+        seen.add(key)
+        title = items.one_line(event["title"])
+        if agenda["eventMarks"].get(key, {}).get("title") != title:
+            offered.append({"id": key, "title": title, "start": event["start"], "calendars": event.get("labels", []),
+                            **({"repeats": True} if "series" in event else {})})
+            if len(offered) == JUDGED_PER_SWEEP:
+                break
+    return offered
+
+
+def _marks(agenda: dict, key: str) -> dict:
+    """The judge's marks on an event, as the grid draws them. An item closed since it was named is left out."""
+    mark = agenda["eventMarks"].get(key)
+    if not mark:
+        return {}
+    related = agenda["items"].get(mark.get("related") or "")
+    return {**({"routine": True} if mark["routine"] else {}),
+            **({"related": related["id"]} if related and items.is_open(related) else {}),
+            **({"work": mark["work"]} if mark.get("work") else {})}
 
 
 def unapplied(agenda: dict, state: Path) -> dict | None:
@@ -158,8 +206,9 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, reading: dict) -> dict:
 
 def forget(agenda: dict) -> None:
     """Drops what the calendars left in the agenda once the settings list none: their source's state and their days
-    off. Their items stay, and pass."""
+    off, and the judge's marks on their events. Their items stay, and pass."""
     agenda["sources"].pop(SOURCE, None)
+    agenda["eventMarks"] = {}
     clock.clear_calendar_off(agenda)
 
 
@@ -189,6 +238,9 @@ def _take(agenda: dict, now: datetime, tz: tzinfo, reading: dict) -> dict:
     }
     if "daysOff" in reading:
         doc["calendarOff"] = {"from": reading["from"], "to": reading["to"], "days": reading["daysOff"]}
+    if reading["complete"]:  # a series no longer in the span read is judged afresh if it comes back
+        kept = {series_of(event) for event in reading["events"]}
+        agenda["eventMarks"] = {key: mark for key, mark in agenda["eventMarks"].items() if key in kept}
     result = sweep.apply(agenda, now, tz, doc)
     for ref, item in held.items():
         title = items.one_line(seen[ref]["title"]) if ref in seen else item["title"]

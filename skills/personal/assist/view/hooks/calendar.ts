@@ -17,8 +17,8 @@ export type DayRow = {
   glyph: string
   color: string
   isRoutine: boolean
-  /** The title of the open item an event relates to. */
-  related?: string
+  /** What an event relates to: an open item, by its title and id, or the part of the current work, by name. */
+  related?: { title: string; id?: string }
 }
 
 export function isTimed(event: CalendarEvent): boolean {
@@ -54,8 +54,12 @@ export function dayRows(view: View, date: string): DayRow[] {
   const titleOf = (id: string | undefined) => (id ? everything(view).find(p => p.item.id === id)?.item.title : undefined)
   const rows: DayRow[] = span.events
     .filter(e => isTimed(e) && e.start.slice(0, 10) === date)
-    .map(e => ({ key: e.id, at: e.start, until: e.end, title: e.title, glyph: '●', color: colorOf(span, e.calendars[0]),
-      isRoutine: !!e.routine, related: titleOf(e.related) }))
+    .map(e => {
+      const itemTitle = titleOf(e.related)
+      const related = itemTitle ? { title: itemTitle, id: e.related } : e.work ? { title: e.work } : undefined
+      return { key: e.id, at: e.start, until: e.end, title: e.title, glyph: '●', color: colorOf(span, e.calendars[0]),
+        isRoutine: !!e.routine, related }
+    })
   for (const { item, where } of everything(view)) {
     if (dueOn(item) === date && timeOf(item.due)) {
       rows.push({ key: `due-${item.id}`, at: item.due ?? date, title: `${item.title} (due)`, glyph: '○', color: 'subtle',
@@ -67,6 +71,14 @@ export function dayRows(view: View, date: string): DayRow[] {
     }
   }
   return rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+}
+
+/** The first event `about` takes that hasn't ended: the one an open item or a part of the current work links to. */
+export function nextEvent(view: View, about: (event: CalendarEvent) => boolean): CalendarEvent | undefined {
+  const now = Date.parse(view.now)
+  const today = todayOf(view)
+  const isOver = (e: CalendarEvent) => (isTimed(e) ? Date.parse(e.end ?? e.start) < now : (e.end ?? e.start) < today)
+  return view.span.events.find(e => about(e) && !isOver(e))
 }
 
 /** What is due on a day with no time. Today's are in Do's lists, so the day leaves them out. */

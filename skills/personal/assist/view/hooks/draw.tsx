@@ -39,7 +39,7 @@ import {
   WHERE,
   whenShort,
 } from './agenda'
-import { type DayRow, colorOf, dayMarks, dayRows, isTimed, labelsOf, monthNotes, untimedDues } from './calendar'
+import { type DayRow, colorOf, dayMarks, dayRows, isTimed, labelsOf, monthNotes, nextEvent, untimedDues } from './calendar'
 import { readingOf } from './context'
 import { isoWeek, longDate, monthStart, monthTitle, monthWeeks, weekdayOf } from './dates'
 
@@ -99,6 +99,13 @@ const DO_LISTS = WHERE.filter(where => LISTS[where].column === 'do')
 const KNOW_LISTS = WHERE.filter(where => LISTS[where].column === 'know')
 const RECENT_SHOWN = 3
 const SOURCE_CHARS = 24
+/** How much of a related item's title fits beside an event. */
+const RELATED_CHARS = 24
+
+/** Shows a day under the month: today as itself, so the day follows the clock. */
+function showDay(presses: Presses, s: PaneState, date: string): Promise<void> {
+  return presses.day(date === s.today ? null : date)
+}
 
 /** Overdue is drawn in red wherever it shows; every other list in the colour given. */
 function overdueOr(where: Where, color: string): string {
@@ -337,7 +344,7 @@ function drawMonth(ui: Ui, presses: Presses, s: PaneState) {
             return (
               <Box key={`cell-${date}`} width={DAY_CELL} flexDirection="row" backgroundColor={fill}>
                 <Button key={`day-${date}`} plain dimColor={!isToday && !isPicked && (!inMonth || isFree)}
-                  onPress={() => presses.day(isToday ? null : date)}>
+                  onPress={() => showDay(presses, s, date)}>
                   {String(Number(date.slice(8, 10)))}
                 </Button>
                 <Text color={mark ?? 'subtle'}>{mark ? '•' : ' '}</Text>
@@ -380,6 +387,7 @@ function drawDay(ui: Ui, presses: Presses, s: PaneState) {
   const moments = dayRows(s.view, date)
   const row = (m: DayRow) => {
     const isPast = isToday && Date.parse(m.until ?? m.at) < now
+    const relatedId = m.related?.id
     return (
       <Box key={`moment-${m.key}`} flexDirection="row" gap={1}>
         <Box width={5} flexShrink={0}>
@@ -394,9 +402,11 @@ function drawDay(ui: Ui, presses: Presses, s: PaneState) {
           <Text wrap="truncate-end" dimColor={m.isRoutine || isPast}>
             {m.title}
             {m.until && timeOf(m.until) && <Text dimColor size="footnote">{` –${timeOf(m.until)}`}</Text>}
-            {m.related && <Text color="suggestion" size="footnote">{` ↔ ${m.related}`}</Text>}
+            {m.related && !m.related.id && <Text color="suggestion" size="footnote">{` ↔ ${m.related.title}`}</Text>}
           </Text>
         </Box>
+        {relatedId && drawRelated(ui, `related-${m.key}`, capped(m.related?.title ?? '', RELATED_CHARS),
+          () => presses.show(relatedId))}
       </Box>
     )
   }
@@ -531,7 +541,7 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed) {
   const color = overdueOr(where, ACCENT)
   const home = item.home
   const about = [list.why ?? list.title, home?.name ?? sourceName(item), itemWhen(item, s.today)].filter(Boolean)
-  const related = s.view.span.events.find(e => e.related === item.id)
+  const related = nextEvent(s.view, e => e.related === item.id)
   const reading = readingOf(item)
   const context = s.context?.id === item.id ? s.context : null
   return (
@@ -546,10 +556,14 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed) {
         </Text>
         {item.text && <Text dimColor>{item.text}</Text>}
         {related && (
-          <Text size="footnote">
-            <Text color={colorOf(s.view.span, related.calendars[0])}>●</Text> Event{' '}
-            {momentWords(related.start, s.today)}: {related.title}
-          </Text>
+          <Box flexDirection="row" gap={1} alignItems="center">
+            <Text color={colorOf(s.view.span, related.calendars[0])} size="footnote">
+              ●
+            </Text>
+            <Button key="card-event" plain dimColor onPress={() => showDay(presses, s, related.start.slice(0, 10))}>
+              {`Event ${momentWords(related.start, s.today)}: ${related.title}`}
+            </Button>
+          </Box>
         )}
       </Box>
       {context && drawContext(ui, context, s.today)}
@@ -716,8 +730,38 @@ function folderOf(path: string): string {
   return path.replace(/\/+$/, '').split('/').pop() || path
 }
 
+/** A `↔` and a pressable label: what an event relates to, or the event a line of current work relates to. */
+function drawRelated(ui: Ui, key: string, label: string, onPress: () => Promise<void>) {
+  const { Box, Button, Text } = ui
+  return (
+    <Box key={`${key}-line`} flexShrink={0} flexDirection="row" gap={1}>
+      <Text color="suggestion" size="footnote">
+        ↔
+      </Text>
+      <Button key={key} plain dimColor onPress={onPress}>
+        {label}
+      </Button>
+    </Box>
+  )
+}
+
+/** A line of current work, with the next event the judge related to it, which shows that event's day. */
+function drawWorkLine(ui: Ui, presses: Presses, s: PaneState, name: string, line: RenderChildren) {
+  const { Box } = ui
+  const event = nextEvent(s.view, e => e.work === name)
+  return (
+    <Box key={`work-${name}`} flexDirection="row" gap={1}>
+      <Box width={0} flexGrow={1} minWidth={0}>
+        {line}
+      </Box>
+      {event && drawRelated(ui, `work-event-${name}`, momentWords(event.start, s.today),
+        () => showDay(presses, s, event.start.slice(0, 10)))}
+    </Box>
+  )
+}
+
 /** The goals that aren't done, the Linear issues in progress, and the sessions at work, or what couldn't be read. */
-function drawWork(ui: Ui, s: PaneState) {
+function drawWork(ui: Ui, presses: Presses, s: PaneState) {
   const { Box, Text, Link } = ui
   const work = s.view.work
   const issues = s.issues
@@ -738,23 +782,18 @@ function drawWork(ui: Ui, s: PaneState) {
           ⚠ The {work.unread.join(' and ')} on the devbox can't be read.
         </Text>
       )}
-      {work.goals.map(goal => (
-        <Text key={`goal-${goal.slug}`} wrap="truncate-end">
+      {work.goals.map(goal => drawWorkLine(ui, presses, s, goal.slug,
+        <Text wrap="truncate-end">
           <Text color={goal.state === 'waits' ? ACCENT : 'success'}>●</Text>{' '}
           {goal.session?.link ? <Link href={goal.session.link} label={goal.slug} /> : goal.slug}{' '}
           <Text dimColor size="footnote">
             {goal.state === 'waits' ? 'waits for you' : 'running'}
           </Text>
-        </Text>
-      ))}
-      {issues && 'issues' in issues && issues.issues.map(issue => (
-        <Box key={`issue-${issue.id}`} flexDirection="row" gap={1}>
-          <Link href={issue.url} label={issue.id} />
-          <Box width={0} flexGrow={1} minWidth={0}>
-            <Text wrap="truncate-end">{issue.title}</Text>
-          </Box>
-        </Box>
-      ))}
+        </Text>))}
+      {issues && 'issues' in issues && issues.issues.map(issue => drawWorkLine(ui, presses, s, issue.id,
+        <Text wrap="truncate-end">
+          <Link href={issue.url} label={issue.id} /> {issue.title}
+        </Text>))}
       {issues && 'issues' in issues && issues.hasMore && (
         <Text dimColor size="footnote">
           More in Linear.
@@ -765,15 +804,14 @@ function drawWork(ui: Ui, s: PaneState) {
           Linear issues couldn't be read: {issues.error}
         </Text>
       )}
-      {work.sessions.map(session => (
-        <Text key={`session-${session.name}-${session.repository}`} wrap="truncate-end">
+      {work.sessions.map(session => drawWorkLine(ui, presses, s, session.name,
+        <Text wrap="truncate-end">
           <Text color={session.status === 'waiting' ? ACCENT : 'success'}>●</Text>{' '}
           {session.link ? <Link href={session.link} label={session.name} /> : session.name}{' '}
           <Text dimColor size="footnote">
             {folderOf(session.repository)} · {session.status === 'waiting' ? 'waits' : 'working'}
           </Text>
-        </Text>
-      ))}
+        </Text>))}
       {work.idle > 0 && (
         <Text dimColor size="footnote">
           {work.idle} idle
@@ -789,7 +827,7 @@ function drawKnow(ui: Ui, presses: Presses, s: PaneState, card: Placed | undefin
   const spend = s.view.spend
   return (
     <Box key="know-lists" flexDirection="column" gap={1}>
-      {drawWork(ui, s)}
+      {drawWork(ui, presses, s)}
       {KNOW_LISTS.map(where => drawList(ui, presses, s, where, card?.item.id))}
       <Box key="footer" flexDirection="column">
         {s.view.watch.length > 0 && (

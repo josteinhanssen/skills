@@ -57,8 +57,9 @@ export type View = {
   spend: Spend
 }
 
-/** An event in the calendar's span. `calendars` names the calendars it is in; one the user entered is in none. The
- *  judge marks a routine event, and one that relates to an open item names that item. */
+/** An event in the span. `calendars` names the calendars it is in; one the user entered is in none. The sweep's
+ *  judge marks a routine event, and one that relates to an open item names it (`related`), or to the current work, the
+ *  part it relates to (`work`). */
 export type CalendarEvent = {
   id: string
   title: string
@@ -67,6 +68,7 @@ export type CalendarEvent = {
   calendars: string[]
   routine?: boolean
   related?: string
+  work?: string
 }
 
 /** The span the pane's month grid can show, from the first of last month to the end of next month. */
