@@ -86,3 +86,22 @@ def _day(value: object, tz: tzinfo) -> date:
     if is_moment(day):
         raise Refusal(f"a day off is a date, such as 2026-12-24, not {value}")
     return day
+
+
+def span(now: datetime, settings: Settings, working: WorkingDays) -> dict:
+    """The span the pane's month grid can show around now, from the first of last month to the end of next month:
+    the holidays in it by name, the user's days off in it, and whether now is in working hours, in quiet hours, or on
+    a day off."""
+    first = now.date().replace(day=1)
+    start, end = _month(first, -1), _month(first, 2) - timedelta(days=1)
+    hours = ("dayOff" if working.is_day_off(now.date())
+             else "working" if working_now(now, settings, working) else "quiet")
+    return {"from": iso(start), "to": iso(end),
+            "holidays": {iso(day): name for day, name in working.holidays_between(start, end).items()},
+            "daysOff": [iso(day) for day in working.days_off_between(start, end)], "hours": hours}
+
+
+def _month(first: date, months: int) -> date:
+    """The first of the month `months` from the month `first` begins."""
+    index = first.year * 12 + first.month - 1 + months
+    return date(index // 12, index % 12 + 1, 1)

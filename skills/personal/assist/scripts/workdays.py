@@ -180,8 +180,9 @@ def _fetched(url: str, cache_dir: Path) -> str:
     return text
 
 
-def holiday_calendar(country: str | None, ics: str | None, cache_dir: Path) -> Callable[[int], set[date]]:
-    """The holidays of a year, from a country's rules and an ICS calendar. The calendar is read on first use."""
+def holiday_calendar(country: str | None, ics: str | None, cache_dir: Path) -> Callable[[int], dict[date, str]]:
+    """The holidays of a year with their names, from a country's rules and an ICS calendar. The calendar is read on
+    first use, and its days have no names of their own here."""
     rules = COUNTRIES[country] if country else None
 
     @cache
@@ -189,9 +190,8 @@ def holiday_calendar(country: str | None, ics: str | None, cache_dir: Path) -> C
         return ics_days(ics, cache_dir) if ics else IcsHolidays(frozenset())
 
     @cache
-    def of_year(year: int) -> set[date]:
-        days = set(rules(year)) if rules else set()
-        return days | calendar().of_year(year)
+    def of_year(year: int) -> dict[date, str]:
+        return {**{day: "Holiday" for day in calendar().of_year(year)}, **(rules(year) if rules else {})}
 
     return of_year
 
@@ -199,12 +199,23 @@ def holiday_calendar(country: str | None, ics: str | None, cache_dir: Path) -> C
 class WorkingDays:
     SEARCH_DAYS = 3660  # ten years: a calendar with no working day in that time is wrong
 
-    def __init__(self, holidays: Callable[[int], set[date]], days_off: Iterable[date] = ()):
+    def __init__(self, holidays: Callable[[int], dict[date, str]], days_off: Iterable[date] = ()):
         self._holidays = holidays
         self._days_off = set(days_off)
 
     def is_working(self, day: date) -> bool:
         return day.weekday() < 5 and day not in self._holidays(day.year) and day not in self._days_off
+
+    def is_day_off(self, day: date) -> bool:
+        return day in self._days_off
+
+    def holidays_between(self, first: date, last: date) -> dict[date, str]:
+        """The holidays from `first` to `last`, with their names."""
+        return {day: name for year in range(first.year, last.year + 1)
+                for day, name in sorted(self._holidays(year).items()) if first <= day <= last}
+
+    def days_off_between(self, first: date, last: date) -> list[date]:
+        return sorted(day for day in self._days_off if first <= day <= last)
 
     def add(self, start: date, count: int) -> date:
         """The day `count` working days after `start`."""

@@ -24,6 +24,9 @@ const PANE = {
   },
 } as const
 
+/** The pane as wide as the Mac keeps it: When, Do and Know side by side. */
+const WIDE_PANE = { ...PANE, props: { ...PANE.props, bodyColumns: 180 } } as const
+
 const BAND = {
   plugin: 'assist-view',
   component: 'AbovePrompt',
@@ -151,45 +154,177 @@ function reads(seen: Seen): number {
   return seen.runs.filter(args => args[0] === 'view').length
 }
 
+/** The connector calls the card's Context made, leaving out the pane's read of Linear issues. */
+function contextCalls(seen: Seen): Seen['mcp'] {
+  return seen.mcp.filter(call => call.tool !== 'list_issues')
+}
+
 // --- the pane ----------------------------------------------------------------------------------------------------------
 
-test('the pane shows what needs you, the rest of today and every list', async ($, on) => {
+test('the pane shows the time, what needs you, the day and every list', async ($, on) => {
   engine(on)
   await $.command.run(command('assist-view'))
-  for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: 'Renew the TLS certificate for staging' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Overdue · You · was due yesterday/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /1 of 6/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Design review: report builder 11:00, in 20 min/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Linear failing: rate limited/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'REST OF TODAY' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Reminder: 1:1 with Ola' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'WAITING ON · 2' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'SNOOZED · 1' })).toBeDefined()
-    // Today's timed events are in the rest of today, not in the Today list.
-    expect(await ui.find({ type: 'Text', text: 'TODAY · 2' })).toBeDefined()
-    const keys = /Keys: d done · s snooze 1 h · t snooze tomorrow · x dismiss · n p next, previous/
-    expect(await ui.find({ type: 'Text', text: keys })).toBeDefined()
-    await ui.unmount()
+  for (const props of [PANE.props, WIDE_PANE.props]) {
+    for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
+      const ui = await $.ui.mount({ ...PANE, props, surface })
+      expect(await ui.find({ type: 'Text', text: '10:40' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Wednesday 2 December/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'Week 49' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'Renew the TLS certificate for staging' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Overdue · You · was due yesterday/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /1 of 6/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Design review: report builder 11:00, in 20 min/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Linear failing: rate limited/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'TODAY' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'Reminder: 1:1 with Ola' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'WAITING ON · 2' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'SNOOZED · 1' })).toBeDefined()
+      // Today's events are in the day, and the card's item isn't in its list again.
+      expect(await ui.find({ type: 'Text', text: 'TODAY · 2' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /^OVERDUE/ })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: /Keys:/ })).toBeUndefined()
+      // The month is drawn only where When has a column of its own.
+      expect(await ui.find({ type: 'Text', text: 'December 2026' }))[props === PANE.props ? 'toBeUndefined' : 'toBeDefined']()
+      await ui.unmount()
+    }
   }
 })
 
-test('a row\'s buttons show on hover where there is a pointer; elsewhere its › brings it into the card', async ($, on) => {
+test('Know shows the goals and the sessions at work, each linked to its session where it has a page', async ($, on) => {
+  engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  const work = JSON.stringify(await ui.find({ key: 'work' }))
+  expect(work).toContain('{"type":"Link","props":{"href":"https://claude.ai/code/session_01ORION","label":"orion-ready"}')
+  expect(work).toContain('waits for you')
+  expect(work).toContain('Polaris release notes')
+  expect(work).toContain('polaris · working')
+  expect(work).toContain('1 idle')
+  expect(work).not.toContain('Spike on the importer')
+  await ui.unmount()
+})
+
+test('a row\'s actions are under it on every surface, and Details brings it into the card', async ($, on) => {
   const seen = engine(on)
   await $.command.run(command('assist-view'))
-  for (const surface of ['terminal', 'mobile'] as const) {
+  const shown = { terminal: '12', mobile: '11', desktop: '13' } as const
+  for (const surface of ['terminal', 'mobile', 'desktop'] as const) {
+    const id = shown[surface]
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ key: 'row-done-12' })).toBeUndefined()
-    await ui.press({ key: 'show-12' })
-    expect(await ui.find({ type: 'Text', text: 'OPS-142: live test orders for Contoso' })).toBeDefined()
+    expect(await ui.find({ key: `row-done-${id}` })).toBeDefined()
+    await ui.press({ key: `show-${id}` })
+    expect(await ui.find({ key: `row-${id}` })).toBeUndefined()
     await ui.press({ key: 'card-done' })
     await ui.unmount()
-    await seen.clock.advance(2_000)
   }
-  expect(changes(seen)).toEqual([['done', '12'], ['done', '12']])
+  expect(changes(seen)).toEqual([['done', '12'], ['done', '11'], ['done', '13']])
+})
+
+test('the line that says what a press did goes after a minute', async ($, on) => {
+  const seen = engine(on)
+  await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ key: 'row-done-12' })).toBeDefined()
+  await ui.press({ key: 'card-done' })
+  await seen.clock.advance(30_000)
+  await ui.press({ key: 'row-dismiss-17' })
+  await seen.clock.advance(45_000)
+  expect(await ui.find({ type: 'Text', text: 'Dismissed: The support desk moved to the new SSO' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Seen: The support desk moved to the new SSO' })).toBeDefined()
+  await seen.clock.advance(15_000)
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+// --- the calendar ------------------------------------------------------------------------------------------------------
+
+test('the month steps within the span the view gives, and a day pressed shows what it holds', async ($, on) => {
+  engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '25 Christmas Day · 26 Boxing Day · off 21–23' })).toBeDefined()
+
+  // A day with a due and no time: the grid dots it, and the day lists it.
+  await ui.press({ key: 'day-2026-12-07' })
+  expect(await ui.find({ type: 'Text', text: 'MONDAY 7 DECEMBER' })).toBeDefined()
+  expect((await ui.find({ key: 'day' }))?.text).toContain('Send the December invoice summary due')
+  await ui.press({ key: 'day-2026-12-22' })
+  expect(await ui.find({ type: 'Text', text: 'Day off' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Nothing this day.' })).toBeDefined()
+  await ui.press({ key: 'day-today' })
+  expect(await ui.find({ type: 'Text', text: 'TODAY' })).toBeDefined()
+
+  await ui.press({ key: 'month-next' })
+  expect(await ui.find({ type: 'Text', text: 'January 2027' })).toBeDefined()
+  expect(await ui.find({ key: 'month-next' })).toBeUndefined()
+  await ui.press({ key: 'month-now' })
+  await ui.press({ key: 'month-prev' })
+  expect(await ui.find({ type: 'Text', text: 'November 2026' })).toBeDefined()
+  expect(await ui.find({ key: 'month-prev' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('each calendar has its colour, and the clock says when it is quiet hours', async ($, on) => {
+  const span = VIEW.span
+  const events = [
+    { id: 'w1', title: 'Steering group', start: '2026-12-02T13:00:00+01:00', calendars: ['Work'] },
+    { id: 'f1', title: 'Board meeting', start: '2026-12-09T18:00:00+01:00', calendars: ['Family', 'Work'] },
+    { id: 'p1', title: 'Dentist', start: '2026-12-10', calendars: ['Personal'] },
+  ]
+  engine(on, { doc: { ...VIEW, span: { ...span, hours: 'quiet', events } } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Week 49 · quiet hours' })).toBeDefined()
+  for (const label of ['Family ', 'Personal ', 'Work ']) {
+    expect(await ui.find({ type: 'Text', text: label })).toBeDefined()
+  }
+  const steering = JSON.stringify(await ui.find({ key: 'moment-w1' }))
+  expect(steering).toContain('"color":"autoAccept"')
+  await ui.press({ key: 'day-2026-12-10' })
+  expect(await ui.find({ type: 'Text', text: /Dentist/ })).toBeDefined()
+  await ui.unmount()
+})
+
+// --- current work ------------------------------------------------------------------------------------------------------
+
+const ISSUES = JSON.stringify({
+  issues: [{ id: 'OPS-150', title: 'Retry failed exports', url: 'https://linear.example/OPS-150' }],
+  hasNextPage: true,
+})
+
+test('the Linear issues in progress are read while the pane is drawn, at most every five minutes', async ($, on) => {
+  const seen = engine(on, { mcp: { list_issues: ISSUES } })
+  await $.command.run(command('assist-view'))
+  const issueReads = () => seen.mcp.filter(call => call.tool === 'list_issues').length
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  await seen.clock.advance(30_000)
+  expect(issueReads()).toBe(1)
+  expect(seen.mcp[0]?.args).toEqual({ assignee: 'me', state: 'started', fields: ['id', 'title', 'url'], limit: 10 })
+  const work = JSON.stringify(await ui.find({ key: 'work' }))
+  expect(work).toContain('{"type":"Link","props":{"href":"https://linear.example/OPS-150","label":"OPS-150"}')
+  expect(work).toContain('More in Linear.')
+  await seen.clock.advance(60_000)
+  expect(issueReads()).toBe(1)
+  await ui.unmount()
+  await seen.clock.advance(600_000)
+  expect(issueReads()).toBe(1)
+  expect(changes(seen)).toEqual([])
+})
+
+test('Know says why the Linear issues couldn\'t be read', async ($, on) => {
+  const seen = engine(on)
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  await seen.clock.advance(30_000)
+  expect(await ui.find({ type: 'Text', text: /Linear issues couldn't be read: claude.ai Linear is not connected/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('what the assistant spent today shows once it is priced', async ($, on) => {
+  engine(on, { doc: { ...VIEW, spend: { percent: 1.5, cap: 3, at: '2026-12-02T10:30:00+01:00' } } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  const bar = await ui.find({ type: 'Progress' })
+  expect(bar?.props).toMatchObject({ label: 'Spend today', value: 0.5, valueText: '1.5% of the week, cap 3%' })
   await ui.unmount()
 })
 
@@ -214,7 +349,7 @@ test('Context reads the Linear issue into the card, with no agenda change or mod
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'show-12' })
   await ui.press({ key: 'card-context' })
-  expect(seen.mcp.map(call => [call.server, call.tool, call.args.id ?? call.args.issueId])).toEqual([
+  expect(contextCalls(seen).map(call => [call.server, call.tool, call.args.id ?? call.args.issueId])).toEqual([
     ['claude.ai Linear', 'get_issue', 'OPS-142'],
     ['claude.ai Linear', 'list_comments', 'OPS-142'],
   ])
@@ -230,7 +365,7 @@ test('Context reads the Linear issue into the card, with no agenda change or mod
 
   await ui.press({ key: 'card-context' })
   expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
-  expect(seen.mcp).toHaveLength(2)
+  expect(contextCalls(seen)).toHaveLength(2)
   await ui.unmount()
 })
 
@@ -241,7 +376,7 @@ test('Context reads a Slack thread, its people by name', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'show-11' })
   await ui.press({ key: 'card-context' })
-  expect(seen.mcp.map(call => [call.server, call.args.channel_id, call.args.message_ts])).toEqual([
+  expect(contextCalls(seen).map(call => [call.server, call.args.channel_id, call.args.message_ts])).toEqual([
     ['claude.ai Slack', 'C01', '1.1'],
   ])
   const shown = await ui.find({ type: 'Markdown' })
@@ -255,7 +390,7 @@ test('Context connects a connector the session hasn\'t dialed yet', async ($, on
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'show-12' })
   await ui.press({ key: 'card-context' })
-  expect(seen.mcp.map(call => call.tool)).toEqual(['get_issue', 'list_comments'])
+  expect(contextCalls(seen).map(call => call.tool)).toEqual(['get_issue', 'list_comments'])
   expect(await ui.find({ type: 'Markdown' })).toBeDefined()
   await ui.unmount()
 })
@@ -271,14 +406,45 @@ test('Context says why when the connector can\'t be read here, and isn\'t offere
   await ui.unmount()
 })
 
-test('a row\'s source opens the item there', async ($, on) => {
+test('a row\'s source opens the item there, and a session\'s or goal\'s opens its session', async ($, on) => {
   engine(on)
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
-  const linear = await ui.find({ key: 'row-12' })
-  expect(JSON.stringify(linear?.children)).toContain('{"type":"Link","props":{"href":"https://linear.example/OPS-142","label":"Linear"}')
-  const session = await ui.find({ key: 'row-14' })
-  expect(JSON.stringify(session?.children)).not.toContain('"Link"')
+  const linear = JSON.stringify((await ui.find({ key: 'row-12' }))?.children)
+  expect(linear).toContain('{"type":"Link","props":{"href":"https://linear.example/OPS-142","label":"Linear"}')
+  const page = 'https://claude.ai/code/session_01ORION'
+  const session = JSON.stringify((await ui.find({ key: 'row-14' }))?.children)
+  expect(session).toContain(`{"type":"Link","props":{"href":"${page}","label":"Orion readiness"}`)
+  expect(session).not.toContain('Session')
+  const goal = JSON.stringify((await ui.find({ key: 'row-15' }))?.children)
+  expect(goal).toContain(`{"type":"Link","props":{"href":"${page}","label":"Goal orion-ready"}`)
+
+  await ui.press({ key: 'show-14' })
+  expect(await ui.find({ type: 'Text', text: /^Waits for you · Orion readiness/ })).toBeDefined()
+  expect((await ui.find({ type: 'Link', text: 'Open the session' }))?.props).toMatchObject({ href: page })
+  await ui.unmount()
+})
+
+test('a session\'s to-do with no page names its session beside it', async ($, on) => {
+  const sessions = VIEW.sections[2]!
+  const renamed = sessions.items.map(item => ({ ...item, home: { name: 'Orion go-live', link: null } }))
+  engine(on, { doc: { ...VIEW, sections: VIEW.sections.map(s => (s === sessions ? { ...s, items: renamed } : s)) } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const row = JSON.stringify(await ui.find({ key: 'row-14' }))
+  expect(row).not.toContain('"Link"')
+  expect(row).toContain('Orion go-live')
+  await ui.unmount()
+})
+
+test('Know says when the devbox\'s sessions or goals can\'t be read, rather than that there is no work', async ($, on) => {
+  const work = { goals: [], sessions: [], idle: 0, unread: ['sessions', 'goals'] as ('sessions' | 'goals')[] }
+  engine(on, { doc: { ...VIEW, work } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const shown = (await ui.find({ key: 'work' }))?.text
+  expect(shown).toContain('The sessions and goals on the devbox can\'t be read.')
+  expect(shown).not.toContain('No goals')
   await ui.unmount()
 })
 

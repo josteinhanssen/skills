@@ -25,6 +25,8 @@ export type Item = {
   url?: string
   text?: string
   snoozedUntil?: string
+  /** A session's or goal's to-do: the session it is in, and the words of its title that name it. */
+  home?: Home & { lead?: string }
 }
 
 export type SectionName = 'overdue' | 'today' | 'sessions' | 'asks' | 'waiting' | 'headsUps' | 'upcoming'
@@ -49,7 +51,54 @@ export type View = {
   failing: string[]
   /** Newest first. */
   log: LogEntry[]
+  /** What the pane draws beside the agenda. */
+  span: Span
+  work: Work
+  spend: Spend
 }
+
+/** An event in the calendar's span. `calendars` names the calendars it is in; one the user entered is in none. The
+ *  judge marks a routine event, and one that relates to an open item names that item. */
+export type CalendarEvent = {
+  id: string
+  title: string
+  start: string
+  end?: string
+  calendars: string[]
+  routine?: boolean
+  related?: string
+}
+
+/** The span the pane's month grid can show, from the first of last month to the end of next month. */
+export type Span = {
+  from: string
+  to: string
+  /** Public holidays by date, with their names. */
+  holidays: Record<string, string>
+  daysOff: string[]
+  hours: 'working' | 'quiet' | 'dayOff'
+  events: CalendarEvent[]
+}
+
+/** A session as the sidebar names it, and its page on claude.ai while Remote Control is on. */
+export type Home = { name: string; link: string | null }
+
+/** The current work: goals that aren't done, the sessions that are busy or waiting, how many sit idle, and what
+ *  couldn't be read. */
+export type Work = {
+  goals: { slug: string; statement: string; state: 'waits' | 'running'; session: Home | null }[]
+  sessions: { name: string; repository: string; status: string; link: string | null }[]
+  idle: number
+  unread: ('sessions' | 'goals')[]
+}
+
+/** What the last beat found the assistant spent today, as a percent of the weekly limit, beside the daily cap. */
+export type Spend = { percent: number | null; cap: number; at: string | null }
+
+/** The Linear issues assigned to the user and in progress, read live through the connector, or why they couldn't be. */
+export type Issues =
+  | { at: number; issues: { id: string; title: string; url: string }[]; hasMore: boolean }
+  | { at: number; error: string }
 
 /** The source of the item the card shows, read live when the user asks: being read, read as markdown, or why not. */
 export type ItemContext =
@@ -75,6 +124,12 @@ declare module 'claude-code' {
       openedFor: string | null
       /** The context the card shows; drawn only while the card shows its item. */
       context: Shaped<ItemContext | null>
+      /** The day the calendar shows below the month; null for today. */
+      day: string | null
+      /** How many months from now's the month grid shows. */
+      month: number
+      /** The Linear issues in progress, read while the pane is drawn. */
+      issues: Shaped<Issues | null>
     }
   }
 }

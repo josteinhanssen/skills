@@ -2,6 +2,7 @@
 // does. Nothing here touches the engine; register.tsx does.
 
 import type { Item, SectionName, View } from '../types'
+import { DAY_MS, dateOf, dayNumber } from './dates'
 
 export type Where = SectionName | 'snoozed' | 'notes' | 'links'
 export type Placed = { item: Item; where: Where }
@@ -26,6 +27,8 @@ export type Action = Change | Ask | Open
 
 type List = {
   title: string
+  /** The pane's column it is drawn in: Do, what needs the user, or Know, the rest. */
+  column: 'do' | 'know'
   color?: string
   /** Why an item from this list is in the Now card. */
   why?: string
@@ -35,21 +38,22 @@ type List = {
 
 /** Every list the pane draws, in order: how it is titled, colored and counted. */
 export const LISTS: Record<Where, List> = {
-  overdue: { title: 'Overdue', color: 'error', why: 'Overdue', counted: n => `${n} overdue` },
-  today: { title: 'Today', color: 'suggestion', why: 'Today', counted: n => `${n} today` },
+  overdue: { title: 'Overdue', column: 'do', color: 'error', why: 'Overdue', counted: n => `${n} overdue` },
+  today: { title: 'Today', column: 'do', color: 'suggestion', why: 'Today', counted: n => `${n} today` },
   sessions: {
     title: 'Sessions waiting',
+    column: 'do',
     color: 'warning',
     why: 'Waits for you',
     counted: n => `${plural(n, 'session')} waiting`,
   },
-  asks: { title: 'Asks', color: 'warning', why: 'Asks you', counted: n => plural(n, 'ask') },
-  waiting: { title: 'Waiting on', counted: n => `${n} waiting` },
-  headsUps: { title: 'Heads-ups', counted: n => plural(n, 'heads-up') },
-  upcoming: { title: 'Coming up', counted: n => `${n} coming up` },
-  snoozed: { title: 'Snoozed' },
-  notes: { title: 'Notes' },
-  links: { title: 'Links' },
+  asks: { title: 'Asks', column: 'do', color: 'warning', why: 'Asks you', counted: n => plural(n, 'ask') },
+  waiting: { title: 'Waiting on', column: 'know', counted: n => `${n} waiting` },
+  headsUps: { title: 'Heads-ups', column: 'know', counted: n => plural(n, 'heads-up') },
+  upcoming: { title: 'Coming up', column: 'know', counted: n => `${n} coming up` },
+  snoozed: { title: 'Snoozed', column: 'know' },
+  notes: { title: 'Notes', column: 'know' },
+  links: { title: 'Links', column: 'know' },
 }
 
 export const WHERE = Object.keys(LISTS) as Where[]
@@ -69,7 +73,6 @@ const SOURCE_NAMES: Record<string, string> = {
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const DAY_MS = 86_400_000
 
 export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`
@@ -86,15 +89,6 @@ export function todayOf(view: View): string {
 /** The wall-clock time of a moment, `HH:MM`, or '' for a date alone. */
 export function timeOf(when: string | null | undefined): string {
   return when && when.length > 10 ? when.slice(11, 16) : ''
-}
-
-function dayNumber(date: string): number {
-  const [year = 0, month = 1, day = 1] = date.slice(0, 10).split('-').map(Number)
-  return Date.UTC(year, month - 1, day) / DAY_MS
-}
-
-function dateOf(day: number): string {
-  return new Date(day * DAY_MS).toISOString().slice(0, 10)
 }
 
 function weekday(date: string): string {
@@ -358,4 +352,14 @@ export function snoozeChange(item: Item, choice: Snooze, today: string): Change 
 /** Whether a change can make a reminder the item held due at once: waking it from a snooze, or opening it again. */
 export function mayOweReminder(args: AgendaArgs): boolean {
   return args[0] === 'reopen' || (args[0] === 'snooze' && args[2] === 'none')
+}
+
+/** A label cut to fit beside a title, so a long one can't push the row past its column. */
+export function capped(text: string, chars: number): string {
+  return text.length > chars ? `${text.slice(0, chars - 1)}…` : text
+}
+
+/** A log line's times in words: `snoozed until tomorrow 08:00`, not the ISO moment the agenda keeps. */
+export function momentsInWords(text: string, today: string): string {
+  return text.replace(/\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?/g, when => momentWords(when, today))
 }

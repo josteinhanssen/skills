@@ -20,6 +20,23 @@ atexit.register(shutil.rmtree, root, True)
 (root / "sessions" / f"{os.getpid()}-assistant-1.json").write_text(
     json.dumps({"pid": os.getpid(), "sessionId": "assistant-1", "cwd": "/home/user", "kind": "interactive",
                 "status": "idle"}))
+# The user's other sessions: one waits for them and has a page on claude.ai, one is at work, one sits idle.
+for n, (session, fields) in enumerate({
+    "sess-1": {"name": "Orion readiness", "cwd": "/home/user/Dev/orion", "status": "waiting",
+               "bridgeSessionId": "session_01ORION"},
+    "sess-2": {"name": "Polaris release notes", "cwd": "/home/user/Dev/polaris", "status": "busy"},
+    "sess-3": {"name": "Spike on the importer", "cwd": "/home/user/Dev/importer", "status": "idle"},
+}.items()):
+    (root / "sessions" / f"{n}-{session}.json").write_text(
+        json.dumps({"pid": os.getpid(), "sessionId": session, "kind": "interactive", **fields}))
+# A goal whose session is sess-1, with the question its to-do came from.
+goal = root / "workspace" / ".deliver" / "goals" / "orion-ready" / "goal.json"
+goal.parent.mkdir(parents=True)
+goal.write_text(json.dumps({"slug": "orion-ready", "phase": "active", "statement": "Get Orion production ready",
+                            "owner": "sess-1", "questions": {"Q4": {
+                                "title": "PDF or JSON for the web export?", "kind": "decision", "status": "open",
+                                "askedAt": "2026-12-02T10:25+01:00"}}}))
+(root / "workspaces").write_text(f"{root / 'workspace'}\n")
 env = dict(os.environ, ASSIST_STATE_DIR=str(root / "state"), ASSIST_CONFIG=str(root / "config.json"),
            ASSIST_SESSIONS_DIR=str(root / "sessions"), ASSIST_GOAL_WORKSPACES=str(root / "workspaces"),
            ASSIST_PROJECTS_DIR=str(root / "projects"), CLAUDE_CODE_SESSION_ID="assistant-1", TZ="Europe/Oslo")
@@ -75,6 +92,7 @@ run("snooze", travel, "2026-12-03T08:00", now="2026-12-02T10:35")
 run("apply", "-", now="2026-12-02T10:38", stdin=json.dumps({"swept": {
     "slack": {"ok": True, "readUpTo": "2026-12-02T10:37:00+01:00"},
     "linear": {"ok": False, "error": "rate limited by Linear; trying again next sweep"}}}))
+run("off", "2026-12-21", "2026-12-23", now="2026-12-02T10:39")
 run("beat", now="2026-12-02T10:34")
 
 view = run("view", now="2026-12-02T10:40")

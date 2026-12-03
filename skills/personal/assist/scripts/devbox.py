@@ -14,6 +14,7 @@ import sessions
 from items import SourceRef
 
 WAIT = timedelta(minutes=15)
+WAITS = " waits for you"
 
 
 def look(agenda: dict, now: datetime, own: str | None) -> dict:
@@ -24,7 +25,7 @@ def look(agenda: dict, now: datetime, own: str | None) -> dict:
     except OSError as error:
         doc["swept"]["session"] = {"ok": False, "error": str(error)}
     else:
-        waits = {f"{s.id}@{s.changed}": _line(f"{s.label} waits for you ({s.waiting_for})")
+        waits = {f"{s.id}@{s.changed}": _line(f"{s.label}{WAITS} ({s.waiting_for})")
                  for s in live if s.waiting_for is not None and s.since and now - s.since >= WAIT}
         doc["swept"]["session"] = {"ok": True}
         _found(agenda, doc, "session", waits, "the session no longer waits for you", closing=True)
@@ -34,6 +35,26 @@ def look(agenda: dict, now: datetime, own: str | None) -> dict:
     doc["swept"]["goal"] = {"ok": not errors, **({"error": "; ".join(errors[:3])} if errors else {})}
     _found(agenda, doc, "goal", asks, "the goal no longer asks it", closing=not errors)
     return doc
+
+
+def asker(item: dict) -> tuple[str, str] | None:
+    """The session (`session`, its id) or goal (`goal`, its slug) a to-do from these sources is for."""
+    first = item["sources"][0] if item["sources"] else None
+    if not first or first["source"] not in ("session", "goal"):
+        return None
+    return first["source"], first["ref"].split("@" if first["source"] == "session" else "/")[0]
+
+
+def lead(item: dict) -> str | None:
+    """The words at the start of a to-do from these sources that name its asker: the session's name when the to-do
+    was made, or `Goal <slug>`."""
+    found = asker(item)
+    if not found:
+        return None
+    kind, name = found
+    if kind == "goal":
+        return f"Goal {name}" if item["title"].startswith(f"Goal {name}:") else None
+    return item["title"].split(WAITS)[0] if WAITS in item["title"] else None
 
 
 def _found(agenda: dict, doc: dict, source: str, seen: dict[str, str], reason: str, closing: bool) -> None:

@@ -1,7 +1,8 @@
 """The user's Claude sessions on the devbox, from the files the Claude Code CLI keeps for them.
 
 The CLI keeps a file per process in ASSIST_SESSIONS_DIR (default ~/.claude/sessions) with its pid, session id, name,
-directory and status. A file outlives its process, so a session counts as alive only while its pid is, and, where the
+directory and status, and, while Remote Control is on, the id of the session's page on claude.ai, which opens the
+session in the desktop app. A file outlives its process, so a session counts as alive only while its pid is, and, where the
 file records when the process started, while the process with that pid is the same one.
 """
 from __future__ import annotations
@@ -9,11 +10,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 LATEST = 32_503_680_000_000  # the year 3000 in milliseconds; a status time past it is nonsense
+PAGE = "https://claude.ai/code/"
 
 
 @dataclass(frozen=True)
@@ -25,10 +28,16 @@ class Session:
     alive: bool
     waiting_for: str | None  # what it waits for, while it waits for the user
     changed: int | None      # when its status last changed, in milliseconds since the epoch
+    status: str = "idle"     # busy, idle or waiting
+    bridge: str | None = None  # the id of its page on claude.ai, while Remote Control is on
 
     @property
     def label(self) -> str:
         return self.name or Path(self.cwd).name or self.id
+
+    @property
+    def link(self) -> str | None:
+        return PAGE + self.bridge if self.bridge else None
 
     @property
     def since(self) -> datetime | None:
@@ -71,10 +80,12 @@ def _session(record: dict) -> Session:
     changed = record.get("statusUpdatedAt")
     known = (isinstance(changed, (int, float)) and not isinstance(changed, bool) and math.isfinite(changed)
              and 0 <= changed < LATEST)
+    bridge = record.get("bridgeSessionId")
     return Session(id=record["sessionId"], name=str(record.get("name") or ""), cwd=str(record.get("cwd") or ""),
                    interactive=record.get("kind", "interactive") == "interactive", alive=_alive(record),
                    waiting_for=str(record.get("waitingFor") or "input") if record.get("status") == "waiting" else None,
-                   changed=int(changed) if known else None)
+                   changed=int(changed) if known else None, status=str(record.get("status") or "idle"),
+                   bridge=bridge if isinstance(bridge, str) and re.fullmatch(r"session_[A-Za-z0-9]+", bridge) else None)
 
 
 def _alive(record: dict) -> bool:
