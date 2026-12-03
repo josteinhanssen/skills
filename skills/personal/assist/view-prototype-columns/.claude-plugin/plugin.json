@@ -1,0 +1,1 @@
+{ "name": "assist-prototype", "version": "0.1.0", "description": "PROTOTYPE, throw away: the assist pane in three columns (When, Do, Know) on test data or your agenda", "types": "./types/index.d.ts" }
