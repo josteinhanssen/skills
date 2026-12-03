@@ -284,6 +284,32 @@ test('each calendar has its colour, and the clock says when it is quiet hours', 
   await ui.unmount()
 })
 
+test('the judge\'s marks: a routine event is quiet and undotted, a related one links to its item both ways', async ($, on) => {
+  const events = [
+    { id: 'w1', title: 'Stand-up', start: '2026-12-02T13:00:00+01:00', calendars: ['Work'], routine: true },
+    { id: 'w2', title: 'Allowlist sync', start: '2026-12-04T15:30:00+01:00', calendars: ['Work'], related: '11' },
+    { id: 'w3', title: 'Orion go/no-go', start: '2026-12-09T10:00:00+01:00', calendars: ['Work'], work: 'orion-ready' },
+    { id: 'w4', title: 'Board', start: '2026-12-10T10:00:00+01:00', calendars: ['Work'], routine: true },
+  ]
+  engine(on, { doc: { ...VIEW, span: { ...VIEW.span, events } } })
+  await $.command.run(command('assist-view'))
+  const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'cell-2026-12-10' }))?.text).toBe('10 ')
+  expect((await ui.find({ key: 'cell-2026-12-09' }))?.text).toBe('9•')
+  expect(JSON.stringify(await ui.find({ key: 'moment-w1' }))).toContain('"dimColor":true')
+
+  await ui.press({ key: 'day-2026-12-09' })
+  expect((await ui.find({ key: 'day' }))?.text).toContain('Orion go/no-go ↔ orion-ready')
+  await ui.press({ key: 'day-2026-12-04' })
+  await ui.press({ key: 'related-w2' })
+  expect(await ui.find({ type: 'Text', text: 'Reply to Kari about the vendor allowlist' })).toBeDefined()
+  await ui.press({ key: 'day-today' })
+  expect(await ui.find({ key: 'card-event' })).toBeDefined()
+  await ui.press({ key: 'card-event' })
+  expect(await ui.find({ type: 'Text', text: 'FRIDAY 4 DECEMBER' })).toBeDefined()
+  await ui.unmount()
+})
+
 // --- current work ------------------------------------------------------------------------------------------------------
 
 const ISSUES = JSON.stringify({

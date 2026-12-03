@@ -394,9 +394,19 @@ function drawDay(ui: Ui, presses: Presses, s: PaneState) {
           <Text wrap="truncate-end" dimColor={m.isRoutine || isPast}>
             {m.title}
             {m.until && timeOf(m.until) && <Text dimColor size="footnote">{` –${timeOf(m.until)}`}</Text>}
-            {m.related && <Text color="suggestion" size="footnote">{` ↔ ${m.related}`}</Text>}
+            {m.related && !m.relatedId && <Text color="suggestion" size="footnote">{` ↔ ${m.related}`}</Text>}
           </Text>
         </Box>
+        {m.relatedId && m.related && (
+          <Box flexShrink={0} flexDirection="row" gap={1}>
+            <Text color="suggestion" size="footnote">
+              ↔
+            </Text>
+            <Button key={`related-${m.key}`} plain dimColor onPress={() => presses.show(m.relatedId ?? null)}>
+              {capped(m.related, SOURCE_CHARS)}
+            </Button>
+          </Box>
+        )}
       </Box>
     )
   }
@@ -546,10 +556,15 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed) {
         </Text>
         {item.text && <Text dimColor>{item.text}</Text>}
         {related && (
-          <Text size="footnote">
-            <Text color={colorOf(s.view.span, related.calendars[0])}>●</Text> Event{' '}
-            {momentWords(related.start, s.today)}: {related.title}
-          </Text>
+          <Box flexDirection="row" gap={1} alignItems="center">
+            <Text color={colorOf(s.view.span, related.calendars[0])} size="footnote">
+              ●
+            </Text>
+            <Button key="card-event" plain dimColor
+              onPress={() => presses.day(related.start.slice(0, 10) === s.today ? null : related.start.slice(0, 10))}>
+              {`Event ${momentWords(related.start, s.today)}: ${related.title}`}
+            </Button>
+          </Box>
         )}
       </Box>
       {context && drawContext(ui, context, s.today)}

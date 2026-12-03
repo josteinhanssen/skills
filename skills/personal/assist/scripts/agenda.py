@@ -122,7 +122,7 @@ def _apply(args, config, now):
         raise Refusal(f"can't read the sweep's result: {error}") from None
     folder = sweep_input.folder_of(args.file, store.state_dir())
     with _changing() as agenda:
-        result = sweep.apply(agenda, now, config.timezone, doc)
+        result = sweep.apply(agenda, now, config.timezone, doc, folder.get("given"))
         journal.note(agenda, sweep.journaled(agenda, now, doc, **folder))
         return result
 

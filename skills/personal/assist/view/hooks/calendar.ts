@@ -17,8 +17,10 @@ export type DayRow = {
   glyph: string
   color: string
   isRoutine: boolean
-  /** The title of the open item an event relates to. */
+  /** What an event relates to, in words: an open item's title, or the part of the current work. */
   related?: string
+  /** The open item it relates to, by id. */
+  relatedId?: string
 }
 
 export function isTimed(event: CalendarEvent): boolean {
@@ -54,8 +56,11 @@ export function dayRows(view: View, date: string): DayRow[] {
   const titleOf = (id: string | undefined) => (id ? everything(view).find(p => p.item.id === id)?.item.title : undefined)
   const rows: DayRow[] = span.events
     .filter(e => isTimed(e) && e.start.slice(0, 10) === date)
-    .map(e => ({ key: e.id, at: e.start, until: e.end, title: e.title, glyph: '●', color: colorOf(span, e.calendars[0]),
-      isRoutine: !!e.routine, related: titleOf(e.related) }))
+    .map(e => {
+      const item = titleOf(e.related)
+      return { key: e.id, at: e.start, until: e.end, title: e.title, glyph: '●', color: colorOf(span, e.calendars[0]),
+        isRoutine: !!e.routine, related: item ?? e.work, relatedId: item ? e.related : undefined }
+    })
   for (const { item, where } of everything(view)) {
     if (dueOn(item) === date && timeOf(item.due)) {
       rows.push({ key: `due-${item.id}`, at: item.due ?? date, title: `${item.title} (due)`, glyph: '○', color: 'subtle',

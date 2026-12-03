@@ -2,8 +2,10 @@
 
 The input holds when each source was last read up to (a source never read starts where the morning brief's account
 does), the user's Slack ids, their current work, and the open items from the sources being swept, so the agents can
-close what is done. The agents write what they find and their result in the same folder. It holds message excerpts,
-so folders older than two days are deleted when the next one is made.
+close what is done. It also holds the calendar events the judge hasn't seen (`events`), with every open item that
+isn't an event (`items`), for the judge to say which of them each event relates to. The agents write what they find
+and their result in the same folder. It holds message excerpts, so folders older than two days are deleted when the
+next one is made.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import calendars
 import clock
 import current_work
 import items
@@ -40,9 +43,15 @@ def prepare(agenda: dict, now: datetime, settings: Settings, working: WorkingDay
                  for item in sorted(agenda["items"].values(), key=lambda i: items.numeric(i["id"]))
                  if items.is_open(item) and items.has_source(item, sources)],
     }
+    events = calendars.unjudged(agenda, state, now, settings.timezone)
+    if events:
+        given["events"] = events
+        given["items"] = [{key: item[key] for key in ("id", "kind", "title")}
+                          for item in sorted(agenda["items"].values(), key=lambda i: items.numeric(i["id"]))
+                          if items.is_open(item) and item["kind"] != "event"]
     folder = _new_folder(state / "sweeps", now)
     (folder / "input.json").write_text(json.dumps(given, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"dir": str(folder), "sources": sources}
+    return {"dir": str(folder), "sources": sources, "events": len(events)}
 
 
 def folder_of(result: str, state: Path) -> dict:

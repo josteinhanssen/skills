@@ -307,6 +307,96 @@ class Window(CalendarTestCase):
         self.assertNotIn(str(self.published), result.stdout)
 
 
+STANDUP = ("UID:standup\nSUMMARY:Stand-up\nRRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;WKST=MO\n"
+           f"DTSTART{windows('20261102T091500')}\nDTEND{windows('20261102T093000')}\n")
+
+
+class Judging(CalendarTestCase):
+    """The sweep's judge marks each event once: routine or not, and the open item or current work it relates to."""
+
+    def setUp(self):
+        super().setUp()
+        self.publish("work", REVIEW, LATER, STANDUP)
+        self.tick()
+        self.notes = self.add("todo", "Prepare the notes for the design review")
+
+    def sweep(self, now: str = TODAY) -> tuple[Path, dict]:
+        made = self.ok("sweep-input", "slack", now=now)
+        return Path(made["dir"]), json.loads((Path(made["dir"]) / "input.json").read_text())
+
+    def judge(self, folder: Path, *marks: dict, now: str = TODAY) -> dict:
+        (folder / "result.json").write_text(json.dumps({"swept": {"slack": {"ok": True}}, "events": list(marks)}))
+        return self.ok("apply", str(folder / "result.json"), now=now)
+
+    def marked(self, now: str = TODAY) -> dict[str, dict]:
+        return {e["title"]: {k: e[k] for k in ("routine", "related", "work") if k in e}
+                for e in self.ok("view", now=now)["span"]["events"]}
+
+    def test_the_judge_sees_each_event_and_each_series_once_with_the_open_items(self):
+        folder, given = self.sweep()
+        self.assertEqual([(e["id"], e["title"], e.get("repeats", False)) for e in given["events"]], [
+            ("standup", "Stand-up", True), ("evt-review", "Design review", False), ("A1", "Dinner", False),
+            ("evt-later", "Year planning", False)])
+        self.assertEqual(given["items"], [{"id": self.notes, "kind": "todo",
+                                           "title": "Prepare the notes for the design review"}])
+        result = self.judge(folder, {"id": "standup", "routine": True},
+                            {"id": "evt-review", "routine": False, "related": self.notes},
+                            {"id": "evt-later", "routine": False, "work": "orion-ready"})
+        self.assertEqual(result["marked"], ["standup", "evt-review", "evt-later"])
+        self.assertEqual([e["title"] for e in self.sweep()[1]["events"]], ["Dinner"])
+
+        marks = self.marked()
+        self.assertEqual(marks["Stand-up"], {"routine": True})
+        self.assertEqual(marks["Design review"], {"related": self.notes})
+        self.assertEqual((marks["Year planning"], marks["Dinner"]), ({"work": "orion-ready"}, {}))
+        journaled = json.loads((self.root / "state" / "journal.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(journaled["events"][1], {"id": "evt-review", "routine": False, "related": self.notes})
+
+    def test_no_events_to_judge_leaves_the_input_as_it_was(self):
+        folder, _ = self.sweep()
+        self.judge(folder, *({"id": key, "routine": False} for key in ("standup", "evt-review", "A1", "evt-later")))
+        made = self.ok("sweep-input", "slack")
+        given = json.loads((Path(made["dir"]) / "input.json").read_text())
+        self.assertEqual((made["events"], "events" in given, "items" in given), (0, False, False))
+
+    def test_a_renamed_event_is_judged_again(self):
+        folder, _ = self.sweep()
+        self.judge(folder, {"id": "evt-review", "routine": False, "related": self.notes})
+        self.publish("work", REVIEW.replace("Design review", "Design review: report builder"), LATER, STANDUP)
+        self.tick(at("10:00"))
+        self.assertIn("Design review: report builder", [e["title"] for e in self.sweep(at("10:05"))[1]["events"]])
+
+    def test_an_event_already_over_is_not_judged(self):
+        titles = [e["title"] for e in self.sweep(at("11:00", "2026-12-03"))[1]["events"]]
+        self.assertNotIn("Design review", titles)
+
+    def test_the_judge_marks_only_what_it_was_given_and_names_only_items_that_exist(self):
+        folder, _ = self.sweep()
+        for marks, why in (({"id": "nope", "routine": False}, "no event the sweep's input gave the judge"),
+                           ({"id": "A1", "routine": "no"}, "routine is true or false"),
+                           ({"id": "A1", "routine": False, "related": "999"}, "related names no item"),
+                           ({"id": "A1", "routine": False, "work": "x" * 61}, "at most 60 characters")):
+            (folder / "result.json").write_text(json.dumps({"events": [marks]}))
+            self.assertIn(why, self.refused("apply", str(folder / "result.json")))
+        self.assertIn("no event the sweep's input gave",
+                      self.refused("apply", "-", stdin=json.dumps({"events": [{"id": "A1", "routine": True}]})))
+
+    def test_an_item_closed_is_no_longer_named(self):
+        folder, _ = self.sweep()
+        self.judge(folder, {"id": "evt-review", "routine": False, "related": self.notes})
+        self.ok("done", self.notes)
+        self.assertEqual(self.marked()["Design review"], {})
+
+    def test_a_series_gone_from_every_calendar_is_judged_afresh_when_it_comes_back(self):
+        folder, _ = self.sweep()
+        self.judge(folder, {"id": "A1", "routine": True})
+        self.publish("family")
+        self.tick(at("10:00"))
+        self.publish("family", DINNER)
+        self.tick(at("11:00"))
+        self.assertIn("Dinner", [e["title"] for e in self.sweep(at("11:05"))[1]["events"]])
+
+
 class Secrets(CalendarTestCase):
     def test_a_link_shows_only_its_host(self):
         self.configure(calendars=[{"label": "personal", "ics": "webcal://p01-caldav.icloud.com/published/2/SECRET"},

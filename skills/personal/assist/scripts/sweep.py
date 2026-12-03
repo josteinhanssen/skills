@@ -9,8 +9,10 @@ The result, every part optional:
                     (an added item may also carry "start" and "end", and "remind" or a link's "url" when new)
      "attach":      [{"id": "7", "source": "linear", "ref": "ATE-1", "link": "..."}],
      "close":       [{"source": "slack", "ref": "...", "reason": "you replied in the thread"}],
-     "calendarOff": {"from": "2026-12-01", "to": "2027-02-28", "days": ["2026-12-24"]}}
-                    (the work calendar's days off for a span, which the heartbeat's reading of the calendars gives)
+     "calendarOff": {"from": "2026-12-01", "to": "2027-02-28", "days": ["2026-12-24"]},
+     "events":      [{"id": "<a series or event id>", "routine": false, "related": "7", "work": "orion-ready"}]}
+                    (the work calendar's days off for a span, which the heartbeat's reading of the calendars gives;
+                     and the judge's marks on the events the sweep's input gave it, `related` and `work` optional)
 
 A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
 the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already
@@ -27,21 +29,24 @@ from errors import Refusal
 from items import SourceRef
 from times import iso, parse_moment
 
-KEYS = ("swept", "add", "attach", "close", "calendarOff")
+KEYS = ("swept", "add", "attach", "close", "calendarOff", "events")
 CREATED_FIELDS = ("remind", "url")  # set only when a sweep adds the item, as for a note the user sent themselves
 ADD_KEYS = {"kind", "title", "source", "ref", "link", "also", *items.SOURCE_FIELDS, *CREATED_FIELDS}
 REF_KEYS = {"source", "ref", "link"}
 CANDIDATE_KEYS = ("source", "ref", "at", "why")  # what the journal keeps of a candidate: never its text
 OUTCOME_KEYS = ("ok", "readUpTo", "error")  # and of how a source went
+MARK_KEYS = ("id", "routine", "related", "work")
+WORK_CHARS = 60
 
 
-def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
+def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object, given: object = None) -> dict:
+    """Applies a result. `given` is the input the sweep started from, whose `events` are the ones the judge may mark."""
     if not isinstance(doc, dict):
         raise Refusal("a sweep's result is a JSON object")
     unknown = sorted(set(doc) - set(KEYS))
     if unknown:
         raise Refusal(f"a sweep's result has no {', '.join(unknown)}; its parts are {', '.join(KEYS)}")
-    result: dict = {name: [] for name in ("added", "merged", "ignored", "attached", "closed", "skipped")}
+    result: dict = {name: [] for name in ("added", "merged", "ignored", "attached", "closed", "skipped", "marked")}
     result["failed"] = _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
     for where, entry in _entries(doc, "add", ADD_KEYS):
         _located(where, _add, agenda, now, tz, entry, result)
@@ -51,7 +56,31 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object) -> dict:
         _located(where, _close, agenda, now, entry, result)
     if "calendarOff" in doc:
         _located("calendarOff", _calendar_off, agenda, tz, doc["calendarOff"])
+    offered = given.get("events") if isinstance(given, dict) else None
+    judged = {e["id"]: e for e in offered if isinstance(e, dict)} if isinstance(offered, list) else {}
+    for where, entry in _entries(doc, "events", set(MARK_KEYS)):
+        _located(where, _mark, agenda, now, entry, judged, result)
     return result
+
+
+def _mark(agenda: dict, now: datetime, entry: dict, judged: dict, result: dict) -> None:
+    """Keeps the judge's marks on an event, by its series, with the title it judged."""
+    key = entry.get("id")
+    if key not in judged:
+        raise Refusal(f"{key!r} is no event the sweep's input gave the judge")
+    if not isinstance(entry.get("routine"), bool):
+        raise Refusal("routine is true or false")
+    related, work = entry.get("related"), entry.get("work")
+    if related is not None and (not isinstance(related, str) or related not in agenda["items"]):
+        raise Refusal(f"related names no item: {related!r}")
+    if work is not None and (not isinstance(work, str) or not work.strip() or "\n" in work or len(work) > WORK_CHARS):
+        raise Refusal(f"work is one line of at most {WORK_CHARS} characters")
+    if related and not items.is_open(agenda["items"][related]):
+        related = None  # the user closed it while the sweep ran
+    agenda["eventMarks"][key] = {"title": judged[key]["title"], "routine": entry["routine"],
+                                 **({"related": related} if related else {}),
+                                 **({"work": work.strip()} if work else {}), "at": iso(now)}
+    result["marked"].append(key)
 
 
 def journaled(agenda: dict, now: datetime, doc: dict, folder: str | None = None, given: object = None,
@@ -74,6 +103,10 @@ def journaled(agenda: dict, now: datetime, doc: dict, folder: str | None = None,
     candidates = found.get("candidates") if isinstance(found, dict) else None
     if isinstance(candidates, list):
         entry["candidates"] = [_candidate(agenda, c) for c in candidates if isinstance(c, dict)]
+    marks = doc.get("events")
+    if isinstance(marks, list) and marks:
+        entry["events"] = [{key: mark[key] for key in MARK_KEYS if key in mark}
+                           for mark in marks if isinstance(mark, dict)]
     return entry
 
 
