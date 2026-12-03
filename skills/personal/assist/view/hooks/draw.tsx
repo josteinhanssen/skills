@@ -3,7 +3,7 @@
 
 import type { Elements } from 'claude-code'
 
-import type { Item, Outcome, View } from '../types'
+import type { Item, ItemContext, Outcome, View } from '../types'
 import {
   type Action,
   type AgendaArgs,
@@ -16,6 +16,7 @@ import {
   countsLine,
   everything,
   failingLine,
+  hrefOf,
   itemWhen,
   LISTS,
   momentWords,
@@ -34,9 +35,10 @@ import {
   WHERE,
   whenShort,
 } from './agenda'
+import { readingOf } from './context'
 
 /** The elements every surface draws that the view uses. */
-export type Ui = Pick<Elements['mobile'], 'Box' | 'Text' | 'Button' | 'Link'>
+export type Ui = Pick<Elements['mobile'], 'Box' | 'Text' | 'Button' | 'Link' | 'Markdown'>
 
 /** What a press in the pane may ask for. register.tsx makes these, since only a hook reaches the engine. */
 export type Presses = {
@@ -44,6 +46,8 @@ export type Presses = {
   undo: (args: AgendaArgs) => Promise<void>
   ask: (words: string) => Promise<void>
   show: (id: string | null) => Promise<void>
+  /** Reads the item's source into the card, or hides what was read. */
+  context: (item: Item) => Promise<void>
 }
 
 export type PaneState = {
@@ -51,6 +55,7 @@ export type PaneState = {
   today: string
   shown: string | null
   outcome: Outcome | null
+  context: ItemContext | null
   /** Whether this session is the assistant, where words can go to it as the user's own. */
   inAssistant: boolean
   /** Whether a pointer can hover a row to reveal its buttons; a terminal or a phone may have none. */
@@ -205,9 +210,12 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed, canStep:
   const choices = snoozable(card) ? snoozes(s.view.now) : []
   const list = LISTS[where]
   const color = list.color ?? 'subtle'
-  const context = [list.why ?? list.title, sourceName(item), itemWhen(item, s.today)].filter(Boolean)
+  const about = [list.why ?? list.title, sourceName(item), itemWhen(item, s.today)].filter(Boolean)
+  const reading = readingOf(item)
+  const context = s.context?.id === item.id ? s.context : null
   const keys = [
     ...actions.flatMap(a => (a.type !== 'open' && a.hotkey ? [`${a.hotkey} ${a.label.toLowerCase()}`] : [])),
+    ...(reading ? [context ? 'c hide context' : 'c context'] : []),
     ...choices.flatMap(c => (c.hotkey ? [`${c.hotkey} snooze ${c.label.toLowerCase()}`] : [])),
     `x ${close.label.toLowerCase()}`,
     ...(canStep ? ['n p next, previous'] : []),
@@ -216,15 +224,21 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed, canStep:
     <Box key={`card-${item.id}`} flexDirection="column" borderStyle="round" borderColor={color} paddingX={1} gap={1}>
       <Box flexDirection="column">
         <Text color={color} size="caption" weight="semibold" wrap="truncate-end">
-          {context.join(' · ')}
+          {about.join(' · ')}
         </Text>
         <Text size="heading" weight="semibold">
           {item.title}
         </Text>
         {item.text && <Text dimColor>{item.text}</Text>}
       </Box>
+      {context && drawContext(ui, context, s.today)}
       <Box flexDirection="row" flexWrap="wrap" gap={1} alignItems="center">
         {actions.map((action, n) => drawAction(ui, presses, action, `card-${action.key}`, n === 0))}
+        {reading && (
+          <Button key="card-context" hotkey="c" dimColor onPress={() => presses.context(item)}>
+            {context ? 'Hide context' : 'Context'}
+          </Button>
+        )}
         <Button key="card-close" hotkey="x" dimColor onPress={() => presses.change(close)}>
           {close.label}
         </Button>
@@ -247,6 +261,26 @@ function drawCard(ui: Ui, presses: Presses, s: PaneState, card: Placed, canStep:
       <Text dimColor size="footnote">
         Keys: {keys.join(' · ')}
       </Text>
+    </Box>
+  )
+}
+
+/** The item's source as read just now: drawn in the pane only. */
+function drawContext(ui: Ui, context: ItemContext, today: string) {
+  const { Box, Text, Markdown } = ui
+  const source = sourceLabel(context.source)
+  if (context.state === 'reading') {
+    return <Text dimColor>Reading it in {source}…</Text>
+  }
+  if (context.state === 'failed') {
+    return <Text color="warning">{context.reason}</Text>
+  }
+  return (
+    <Box key={`context-${context.id}`} flexDirection="column" borderStyle="single" borderColor="subtle" paddingX={1}>
+      <Text dimColor size="footnote">
+        From {source}, read {momentWords(context.at, today)}
+      </Text>
+      <Markdown text={context.markdown} />
     </Box>
   )
 }
@@ -335,9 +369,10 @@ function drawList(ui: Ui, presses: Presses, s: PaneState, where: Where, shownId:
   )
 }
 
-/** A row: its buttons show on hover where there is a pointer, and its `›` brings it into the card everywhere. */
+/** A row: its buttons show on hover where there is a pointer, with Details, which brings it into the card; where
+ *  nothing hovers, its `›` does that. Its source's name opens it there. */
 function drawRow(ui: Ui, presses: Presses, s: PaneState, row: Placed, isShown: boolean) {
-  const { Box, Text, Button } = ui
+  const { Box, Text, Button, Link } = ui
   const { item } = row
   const first = actionsFor(row, s.inAssistant).find(a => a.type !== 'ask')
   const close = closerFor(item)
@@ -345,9 +380,10 @@ function drawRow(ui: Ui, presses: Presses, s: PaneState, row: Placed, isShown: b
   const reminder = item.remind ? `  ⏰ ${momentWords(item.remind, s.today)}` : ''
   const show = (
     <Button key={`show-${item.id}`} plain dimColor onPress={() => presses.show(item.id)}>
-      ›
+      {s.hasPointer ? 'Details' : '›'}
     </Button>
   )
+  const href = hrefOf(item)
   return (
     <Box key={`row-${item.id}`} flexDirection="row" gap={1}>
       <Box width={5} flexShrink={0}>
@@ -363,9 +399,13 @@ function drawRow(ui: Ui, presses: Presses, s: PaneState, row: Placed, isShown: b
         </Text>
       </Box>
       <Box flexShrink={0}>
-        <Text dimColor size="footnote">
-          {sourceName(item)}
-        </Text>
+        {href ? (
+          <Link href={href} label={item.kind === 'link' ? 'Open' : sourceName(item)} />
+        ) : (
+          <Text dimColor size="footnote">
+            {sourceName(item)}
+          </Text>
+        )}
       </Box>
       {s.hasPointer ? (
         <Box display="none" hover={{ display: 'flex' }} flexShrink={0} flexDirection="row" gap={1}>

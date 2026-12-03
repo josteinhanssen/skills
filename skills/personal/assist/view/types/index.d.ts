@@ -51,6 +51,12 @@ export type View = {
   log: LogEntry[]
 }
 
+/** The source of the item the card shows, read live when the user asks: being read, read as markdown, or why not. */
+export type ItemContext =
+  | { id: string; state: 'reading'; source: string }
+  | { id: string; state: 'read'; source: string; markdown: string; at: string }
+  | { id: string; state: 'failed'; source: string; reason: string }
+
 /** What the last press did, for the line under the header. `undo` is the agenda.py arguments that undo it. */
 export type Outcome = { text: string; isRefusal: boolean; undo: readonly string[] | null }
 
@@ -67,6 +73,8 @@ declare module 'claude-code' {
       outcome: Shaped<Outcome | null>
       /** The session that opened the pane by itself, so it opens once, not on every read. */
       openedFor: string | null
+      /** The context the card shows; drawn only while the card shows its item. */
+      context: Shaped<ItemContext | null>
     }
   }
 }
