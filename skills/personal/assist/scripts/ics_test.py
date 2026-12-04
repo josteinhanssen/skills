@@ -221,6 +221,28 @@ class Outlook(unittest.TestCase):
         self.assertEqual(starts(feed, last=datetime(2027, 4, 1, tzinfo=OSLO)),
                          [oslo("2026-12-10", "16:00"), oslo("2027-03-20", "15:00")])
 
+    def test_a_utc_time_in_a_zone_the_feed_defines_on_the_eve_of_its_change(self):
+        # 04:30 UTC on 14 March 2027 is 23:30 on the 13th in Boston, which moves its clocks at 02:00 that night.
+        feed = outlook("UID:a\nSUMMARY:Late call\nRRULE:FREQ=DAILY;COUNT=4\nEXDATE:20270314T043000Z\n"
+                       "DTSTART;TZID=Customized Time Zone:20270312T233000\n", zones=CUSTOM_ZONE)
+        self.assertEqual([e.id for e in read(feed, last=datetime(2027, 4, 1, tzinfo=OSLO)).events],
+                         ["a/2027-03-13T04:30:00Z", "a/2027-03-15T03:30:00Z", "a/2027-03-16T03:30:00Z"])
+
+    def test_a_series_in_another_zone_than_the_users(self):
+        # 20:00 in New York is the next day in Oslo. Outlook names the moved one at midnight in Paris, which is
+        # still the day before in New York. The skips name days in New York: the 10th's start in UTC and as
+        # midnight on Cape Verde, which is the call's time, and the 12th as a date.
+        feed = outlook("UID:a\nSUMMARY:Evening call\nRRULE:FREQ=DAILY;COUNT=5\n"
+                       "EXDATE:20261211T010000Z\nEXDATE;TZID=Cape Verde Standard Time:20261211T000000\n"
+                       "EXDATE;VALUE=DATE:20261212\n"
+                       "DTSTART;TZID=Eastern Standard Time:20261208T200000\n",
+                       "UID:a\nRECURRENCE-ID;TZID=Romance Standard Time:20261209T000000\nSUMMARY:Evening call\n"
+                       "DTSTART;TZID=Eastern Standard Time:20261209T180000\n")
+        self.assertEqual([(e.id, e.start.isoformat()) for e in read(feed).events],
+                         [("a/2026-12-09T01:00:00Z", oslo("2026-12-09", "02:00")),
+                          ("a/2026-12-10T01:00:00Z", oslo("2026-12-10", "00:00")),
+                          ("a/2026-12-12T01:00:00Z", oslo("2026-12-12", "02:00"))])
+
     def test_a_repeat_keeps_its_hour_over_daylight_saving(self):
         feed = outlook(f"UID:a\nSUMMARY:Weekly\nRRULE:FREQ=WEEKLY;COUNT=3;BYDAY=MO\n"
                        f"DTSTART{windows('20270315T090000')}\nDTEND{windows('20270315T100000')}\n")
