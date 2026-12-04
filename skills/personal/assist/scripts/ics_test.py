@@ -131,6 +131,21 @@ class Outlook(unittest.TestCase):
         self.assertEqual((moved.id, moved.title, moved.end.isoformat()),
                          (f"{UID}/2026-12-09T08:15:00Z", "Planning (moved)", oslo("2026-12-09", "13:45")))
 
+    def test_occurrences_named_at_midnight_are_found_by_their_day(self):
+        # Outlook names some series' moved occurrences at midnight, whatever time the series runs at.
+        feed = outlook(
+            f"UID:{UID}\nSUMMARY:Standup\nRRULE:FREQ=WEEKLY;COUNT=4;INTERVAL=1;BYDAY=WE;WKST=MO\n"
+            f"EXDATE{windows('20261223T000000')}\n"
+            f"DTSTART{windows('20261202T093000')}\nDTEND{windows('20261202T100000')}\n",
+            f"UID:{UID}\nRECURRENCE-ID{windows('20261209T000000')}\nSUMMARY:Standup\n"
+            f"DTSTART{windows('20261209T093000')}\nDTEND{windows('20261209T100000')}\n",
+            f"UID:{UID}\nRECURRENCE-ID{windows('20261216T000000')}\nSUMMARY:Standup (Thursday)\n"
+            f"DTSTART{windows('20261217T093000')}\nDTEND{windows('20261217T100000')}\n")
+        self.assertEqual([(e.id, e.start.isoformat()) for e in read(feed).events],
+                         [(f"{UID}/2026-12-02T08:30:00Z", oslo("2026-12-02", "09:30")),
+                          (f"{UID}/2026-12-09T08:30:00Z", oslo("2026-12-09", "09:30")),
+                          (f"{UID}/2026-12-16T08:30:00Z", oslo("2026-12-17", "09:30"))])
+
     def test_a_cancelled_meeting_is_left_out(self):
         self.assertEqual(starts(outlook(f"UID:{UID}\nSUMMARY:Canceled: Retro\nSTATUS:CANCELLED\n"
                                         f"DTSTART{windows('20261203T100000')}\n")), [])
@@ -206,6 +221,28 @@ class Outlook(unittest.TestCase):
         self.assertEqual(starts(feed, last=datetime(2027, 4, 1, tzinfo=OSLO)),
                          [oslo("2026-12-10", "16:00"), oslo("2027-03-20", "15:00")])
 
+    def test_a_utc_time_in_a_zone_the_feed_defines_on_the_eve_of_its_change(self):
+        # 04:30 UTC on 14 March 2027 is 23:30 on the 13th in Boston, which moves its clocks at 02:00 that night.
+        feed = outlook("UID:a\nSUMMARY:Late call\nRRULE:FREQ=DAILY;COUNT=4\nEXDATE:20270314T043000Z\n"
+                       "DTSTART;TZID=Customized Time Zone:20270312T233000\n", zones=CUSTOM_ZONE)
+        self.assertEqual([e.id for e in read(feed, last=datetime(2027, 4, 1, tzinfo=OSLO)).events],
+                         ["a/2027-03-13T04:30:00Z", "a/2027-03-15T03:30:00Z", "a/2027-03-16T03:30:00Z"])
+
+    def test_a_series_in_another_zone_than_the_users(self):
+        # 20:00 in New York is the next day in Oslo. Outlook names the moved one at midnight in Paris, which is
+        # still the day before in New York. The skips name days in New York: the 10th's start in UTC and as
+        # midnight on Cape Verde, which is the call's time, and the 12th as a date.
+        feed = outlook("UID:a\nSUMMARY:Evening call\nRRULE:FREQ=DAILY;COUNT=5\n"
+                       "EXDATE:20261211T010000Z\nEXDATE;TZID=Cape Verde Standard Time:20261211T000000\n"
+                       "EXDATE;VALUE=DATE:20261212\n"
+                       "DTSTART;TZID=Eastern Standard Time:20261208T200000\n",
+                       "UID:a\nRECURRENCE-ID;TZID=Romance Standard Time:20261209T000000\nSUMMARY:Evening call\n"
+                       "DTSTART;TZID=Eastern Standard Time:20261209T180000\n")
+        self.assertEqual([(e.id, e.start.isoformat()) for e in read(feed).events],
+                         [("a/2026-12-09T01:00:00Z", oslo("2026-12-09", "02:00")),
+                          ("a/2026-12-10T01:00:00Z", oslo("2026-12-10", "00:00")),
+                          ("a/2026-12-12T01:00:00Z", oslo("2026-12-12", "02:00"))])
+
     def test_a_repeat_keeps_its_hour_over_daylight_saving(self):
         feed = outlook(f"UID:a\nSUMMARY:Weekly\nRRULE:FREQ=WEEKLY;COUNT=3;BYDAY=MO\n"
                        f"DTSTART{windows('20270315T090000')}\nDTEND{windows('20270315T100000')}\n")
@@ -257,6 +294,15 @@ class ICloud(unittest.TestCase):
                       "DTSTART;TZID=Europe/Oslo:20270203T100000\n")
         self.assertEqual(starts(feed), [oslo("2027-01-08", "10:00"), oslo("2027-01-15", "10:00"),
                                         oslo("2027-01-29", "10:00"), oslo("2027-01-29", "15:00")])
+
+    def test_an_occurrence_named_in_utc_on_the_day_before(self):
+        feed = icloud("UID:A1\nSUMMARY:Night shift\nDTSTART;TZID=Europe/Oslo:20261209T003000\n"
+                      "RRULE:FREQ=WEEKLY;COUNT=2\n",
+                      "UID:A1\nRECURRENCE-ID:20261215T233000Z\nSUMMARY:Night shift\n"
+                      "DTSTART;TZID=Europe/Oslo:20261216T013000\n")
+        self.assertEqual([(e.id, e.start.isoformat()) for e in read(feed).events],
+                         [("A1/2026-12-08T23:30:00Z", oslo("2026-12-09", "00:30")),
+                          ("A1/2026-12-15T23:30:00Z", oslo("2026-12-16", "01:30"))])
 
     def test_floating_times_are_in_the_users_zone(self):
         self.assertEqual(starts(icloud("UID:A1\nSUMMARY:Dentist\nDTSTART:20261207T080000\n")),

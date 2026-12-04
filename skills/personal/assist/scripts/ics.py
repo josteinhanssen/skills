@@ -177,13 +177,13 @@ def _iana(name: str | None) -> tzinfo | None:
 
 class _DefinedZone(tzinfo):
     """A zone the calendar defines in a VTIMEZONE, as Outlook does for a "Customized Time Zone": its STANDARD and
-    DAYLIGHT parts each give an offset from their onsets on. Converting into it is a guess within hours of a change,
-    which only an UNTIL that falls there would notice."""
+    DAYLIGHT parts each give an offset from their onsets on, and each onset is written in the wall time before it. A
+    wall time in the hour a change repeats counts as the first of the two."""
 
-    def __init__(self, name: str, parts: list[tuple[datetime, timedelta, repeats.Rule | None]]):
+    def __init__(self, name: str, parts: list[tuple[datetime, timedelta, timedelta, repeats.Rule | None]]):
         self._name = name
-        self._parts = parts
-        self._onsets: dict[int, list[tuple[datetime, timedelta]]] = {}
+        self._parts = parts  # (onset, offset from it on, offset before it, rule)
+        self._onsets: dict[int, list[tuple[datetime, timedelta, timedelta]]] = {}
 
     @classmethod
     def of(cls, zone: _Component | None) -> _DefinedZone | None:
@@ -195,7 +195,9 @@ class _DefinedZone(tzinfo):
                 try:
                     onset = datetime.strptime(part.text("DTSTART")[:15], "%Y%m%dT%H%M%S")
                     rule = repeats.parse(part.text("RRULE")) if part.get("RRULE") else None
-                    parts.append((onset, _offset(part.text("TZOFFSETTO")), rule))
+                    after = _offset(part.text("TZOFFSETTO"))
+                    before = _offset(part.text("TZOFFSETFROM")) if part.get("TZOFFSETFROM") else after
+                    parts.append((onset, after, before, rule))
                 except ValueError:
                     continue
         return cls(zone.text("TZID"), parts) if parts else None
@@ -213,12 +215,21 @@ class _DefinedZone(tzinfo):
     def tzname(self, dt: datetime | None) -> str:
         return self._name
 
-    def _year(self, year: int) -> list[tuple[datetime, timedelta]]:
+    def fromutc(self, dt: datetime) -> datetime:
+        """A UTC time in the zone's wall time, found from the onsets' own moments in UTC: tzinfo's default needs a
+        dst() this zone doesn't know, and would put a time on the eve of a change on the wrong side of it."""
+        utc = dt.replace(tzinfo=None)
+        onsets = [onset for year in (utc.year - 1, utc.year, utc.year + 1) for onset in self._year(year)]
+        passed = [(moment - before, after) for moment, after, before in onsets if moment - before <= utc]
+        offset = max(passed)[1] if passed else min(self._parts, key=lambda part: part[0])[1]
+        return (utc + offset).replace(tzinfo=self)
+
+    def _year(self, year: int) -> list[tuple[datetime, timedelta, timedelta]]:
         if year not in self._onsets:
             end, found = datetime(year, 12, 31, 23, 59), []
-            for onset, offset, rule in self._parts:
+            for onset, after, before, rule in self._parts:
                 times = repeats.starts(rule, onset, None, end, date(year, 1, 1)) if rule else iter([onset])
-                found += [(moment, offset) for moment in times if moment.year == year]
+                found += [(moment, after, before) for moment in times if moment.year == year]
             self._onsets[year] = found
         return self._onsets[year]
 
@@ -268,15 +279,13 @@ class _Reader:
             if not master.rule:
                 found.append(self._occurrence(master, master.start, uid, None))
                 continue
-            excluded = {_key(day, master.all_day) for day in master.excluded}
-            replaced = {_key(original, master.all_day): event for original, event in moved}
+            excluded = {_day(value, master) for value in master.excluded}
+            replaced = {_day(original, master): event for original, event in moved}
             for start in self._starts(master):
-                key = _key(start, master.all_day)
-                known_as = {key, start.date().isoformat() if isinstance(start, datetime) else key}
-                if not known_as & (excluded | set(replaced)):
-                    found.append(self._occurrence(master, start, f"{uid}/{key}", uid))
-            found += [self._occurrence(event, event.start, f"{uid}/{key}", uid)
-                      for key, event in replaced.items() if not event.cancelled]
+                if _day(start, master) not in excluded | set(replaced):
+                    found.append(self._occurrence(master, start, f"{uid}/{_key(start, master.all_day)}", uid))
+            found += [self._occurrence(event, event.start, f"{uid}/{_key(_start_on(day, master), master.all_day)}", uid)
+                      for day, event in replaced.items() if not event.cancelled]
         for uid, moved in self.moved.items():  # moved occurrences of a series the calendar doesn't hold
             found += [self._occurrence(event, event.start, f"{uid}/{_key(original, event.all_day)}", uid)
                       for original, event in moved if not event.cancelled]
@@ -357,12 +366,29 @@ class _Reader:
 
 
 def _key(value: date, all_day: bool) -> str:
-    """How an occurrence of a repeat is known whatever zone names it: its date for an all-day repeat, else its start
-    in UTC. A time named for an all-day repeat counts by its own date, and a date named for a timed one stays a
-    date, which finds the occurrence that starts on it."""
+    """How an occurrence of a repeat is known in its id: its date for an all-day repeat, else its start in UTC."""
     if isinstance(value, datetime) and not all_day:
         return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return (value.date() if isinstance(value, datetime) else value).isoformat()
+
+
+def _day(value: date, master: _Event) -> date:
+    """The day in the series' own wall time that a start, an EXDATE or a RECURRENCE-ID names. A repeat gives at most
+    one start a day, so the day alone says which occurrence is meant. A time at the series' time of day counts by its
+    day in the series' zone, and so does any other time but midnight: Outlook names some series' moved occurrences at
+    midnight, in a zone that may not be the series' own, so midnight counts by its date as written. A time named for
+    an all-day repeat counts by its own date."""
+    if not isinstance(value, datetime):
+        return value
+    if master.all_day:
+        return value.date()
+    there = value.astimezone(master.start.tzinfo)
+    return value.date() if value.time() == time() and there.time() != master.start.time() else there.date()
+
+
+def _start_on(day: date, master: _Event) -> date:
+    """The series' start on `day`, which a moved occurrence's id keeps."""
+    return day if master.all_day else datetime.combine(day, master.start.time(), tzinfo=master.start.tzinfo)
 
 
 def _title(text: str) -> str:
