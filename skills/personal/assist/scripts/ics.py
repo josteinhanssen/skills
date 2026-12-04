@@ -268,15 +268,13 @@ class _Reader:
             if not master.rule:
                 found.append(self._occurrence(master, master.start, uid, None))
                 continue
-            excluded = {_key(day, master.all_day) for day in master.excluded}
-            replaced = {_key(original, master.all_day): event for original, event in moved}
+            excluded = {_day(value, master) for value in master.excluded}
+            replaced = {_day(original, master): event for original, event in moved}
             for start in self._starts(master):
-                key = _key(start, master.all_day)
-                known_as = {key, start.date().isoformat() if isinstance(start, datetime) else key}
-                if not known_as & (excluded | set(replaced)):
-                    found.append(self._occurrence(master, start, f"{uid}/{key}", uid))
-            found += [self._occurrence(event, event.start, f"{uid}/{key}", uid)
-                      for key, event in replaced.items() if not event.cancelled]
+                if _day(start, master) not in excluded | set(replaced):
+                    found.append(self._occurrence(master, start, f"{uid}/{_key(start, master.all_day)}", uid))
+            found += [self._occurrence(event, event.start, f"{uid}/{_key(_start_on(day, master), master.all_day)}", uid)
+                      for day, event in replaced.items() if not event.cancelled]
         for uid, moved in self.moved.items():  # moved occurrences of a series the calendar doesn't hold
             found += [self._occurrence(event, event.start, f"{uid}/{_key(original, event.all_day)}", uid)
                       for original, event in moved if not event.cancelled]
@@ -357,12 +355,24 @@ class _Reader:
 
 
 def _key(value: date, all_day: bool) -> str:
-    """How an occurrence of a repeat is known whatever zone names it: its date for an all-day repeat, else its start
-    in UTC. A time named for an all-day repeat counts by its own date, and a date named for a timed one stays a
-    date, which finds the occurrence that starts on it."""
+    """How an occurrence of a repeat is known in its id: its date for an all-day repeat, else its start in UTC."""
     if isinstance(value, datetime) and not all_day:
         return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return (value.date() if isinstance(value, datetime) else value).isoformat()
+
+
+def _day(value: date, master: _Event) -> date:
+    """The day in the series' own wall time that a start, an EXDATE or a RECURRENCE-ID names. A repeat gives at most
+    one start a day, so the day alone says which occurrence is meant, whatever time the feed wrote: Outlook names
+    some series' moved occurrences at midnight. A time named for an all-day repeat counts by its own date."""
+    if not isinstance(value, datetime):
+        return value
+    return value.date() if master.all_day else value.astimezone(master.start.tzinfo).date()
+
+
+def _start_on(day: date, master: _Event) -> date:
+    """The series' start on `day`, which a moved occurrence's id keeps."""
+    return day if master.all_day else datetime.combine(day, master.start.time(), tzinfo=master.start.tzinfo)
 
 
 def _title(text: str) -> str:

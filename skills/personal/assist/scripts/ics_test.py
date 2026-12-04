@@ -131,6 +131,21 @@ class Outlook(unittest.TestCase):
         self.assertEqual((moved.id, moved.title, moved.end.isoformat()),
                          (f"{UID}/2026-12-09T08:15:00Z", "Planning (moved)", oslo("2026-12-09", "13:45")))
 
+    def test_occurrences_named_at_midnight_are_found_by_their_day(self):
+        # Outlook names some series' moved occurrences at midnight, whatever time the series runs at.
+        feed = outlook(
+            f"UID:{UID}\nSUMMARY:Standup\nRRULE:FREQ=WEEKLY;COUNT=4;INTERVAL=1;BYDAY=WE;WKST=MO\n"
+            f"EXDATE{windows('20261223T000000')}\n"
+            f"DTSTART{windows('20261202T093000')}\nDTEND{windows('20261202T100000')}\n",
+            f"UID:{UID}\nRECURRENCE-ID{windows('20261209T000000')}\nSUMMARY:Standup\n"
+            f"DTSTART{windows('20261209T093000')}\nDTEND{windows('20261209T100000')}\n",
+            f"UID:{UID}\nRECURRENCE-ID{windows('20261216T000000')}\nSUMMARY:Standup (Thursday)\n"
+            f"DTSTART{windows('20261217T093000')}\nDTEND{windows('20261217T100000')}\n")
+        self.assertEqual([(e.id, e.start.isoformat()) for e in read(feed).events],
+                         [(f"{UID}/2026-12-02T08:30:00Z", oslo("2026-12-02", "09:30")),
+                          (f"{UID}/2026-12-09T08:30:00Z", oslo("2026-12-09", "09:30")),
+                          (f"{UID}/2026-12-16T08:30:00Z", oslo("2026-12-17", "09:30"))])
+
     def test_a_cancelled_meeting_is_left_out(self):
         self.assertEqual(starts(outlook(f"UID:{UID}\nSUMMARY:Canceled: Retro\nSTATUS:CANCELLED\n"
                                         f"DTSTART{windows('20261203T100000')}\n")), [])
@@ -257,6 +272,15 @@ class ICloud(unittest.TestCase):
                       "DTSTART;TZID=Europe/Oslo:20270203T100000\n")
         self.assertEqual(starts(feed), [oslo("2027-01-08", "10:00"), oslo("2027-01-15", "10:00"),
                                         oslo("2027-01-29", "10:00"), oslo("2027-01-29", "15:00")])
+
+    def test_an_occurrence_named_in_utc_on_the_day_before(self):
+        feed = icloud("UID:A1\nSUMMARY:Night shift\nDTSTART;TZID=Europe/Oslo:20261209T003000\n"
+                      "RRULE:FREQ=WEEKLY;COUNT=2\n",
+                      "UID:A1\nRECURRENCE-ID:20261215T233000Z\nSUMMARY:Night shift\n"
+                      "DTSTART;TZID=Europe/Oslo:20261216T013000\n")
+        self.assertEqual([(e.id, e.start.isoformat()) for e in read(feed).events],
+                         [("A1/2026-12-08T23:30:00Z", oslo("2026-12-09", "00:30")),
+                          ("A1/2026-12-15T23:30:00Z", oslo("2026-12-16", "01:30"))])
 
     def test_floating_times_are_in_the_users_zone(self):
         self.assertEqual(starts(icloud("UID:A1\nSUMMARY:Dentist\nDTSTART:20261207T080000\n")),
