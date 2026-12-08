@@ -1,47 +1,15 @@
 # A sweep
 
-The tick names the sources whose sweep is due: Slack, Linear and Outlook mail. It reads the devbox's sessions and goals and the user's calendars itself. Slack is read through search, which covers every channel the user can see; reading each channel would cost a call per channel on every sweep. Two fresh agents do the reading, so the session's context holds none of it: a Haiku reader that collects what is new, and a Sonnet judge that decides what becomes an item. They work in a folder that `agenda.py` makes for the sweep, and the session applies the result in one step.
+The tick names the sources whose sweep is due: Slack, Linear and Outlook mail. It reads the devbox's sessions and goals and the user's calendars itself. Slack is read through search, which covers every channel the user can see; reading each channel would cost a call per channel on every sweep. Two fresh agents do the work, so the session's context holds none of it: a Haiku reader that collects what is new, and a Sonnet judge that decides what becomes an item. They work in a folder that `agenda.py` makes for the sweep, and the session applies the result in one step. The reader is a `claude -p` of its own on the devbox, with the devbox's login and connectors: the session's connectors come through the desktop app on the user's Mac and fail while it is offline (ADR 0008). The judge only reads the folder, so it is an agent of the session.
 
 1. `AGENDA sweep-input <sources>`. It prints `dir`, the sweep's folder, with `input.json` in it, and `events`, how many calendar events wait for the judge.
-2. Launch the reader: the Agent tool with `model: "haiku"`, description "assist sweep: read", and the reader's brief below with `DIR` and `AGENDA` filled in. Wait for its one-line reply.
-3. When the reader wrote no `result.json`, skip the judge and take step 4's failure path; the events wait for the next sweep. Otherwise, when it found candidates or `events` is above 0, launch the judge the same way with `model: "sonnet"`, description "assist sweep: judge", and the judge's brief. Wait for its reply of up to four lines.
+2. `AGENDA read DIR`, with the Bash call's timeout at 600000; it stops the reader after 8 minutes. It runs the reader with its brief, `reference/reader.md`, and prints the reader's one-line `reply`, or `error` when it failed, `wrote`, whether it wrote `result.json`, and `candidates`, how many it found.
+3. When `wrote` is false, skip the judge and take step 4's failure path with `error` as the reason; the events wait for the next sweep. Otherwise, when `candidates` or `events` is above 0, launch the judge: the Agent tool with `model: "sonnet"`, description "assist sweep: judge", and the judge's brief below with `DIR` filled in. Wait for its reply of up to four lines.
 4. `AGENDA apply DIR/result.json`. When it refuses, send the refusal to the judge (SendMessage to its agent id) to fix the file, and apply again. When it refuses a second time, or the reader wrote no `result.json`, mark the sources failed: write `{"swept": {"<source>": {"ok": false, "error": "<the reason, one line>"}}}` to `DIR/failed.json` and run `AGENDA apply DIR/failed.json`, so the journal still gets what the reader found. When `apply`'s `failed` shows a source at 2, tell the user in one line that it has failed twice in a row, and why.
 5. Write each `urgent:` line of the judge's reply in the session and push it. Sweeps run only in working hours, so these aren't quiet.
 6. Items the judge added may carry reminders, such as a note the user sent themselves. Run `AGENDA tick` once more and act on what it prints as the Heartbeat says, leaving out `sweep` and `brief`, which this turn is already doing.
 
 The folder keeps message excerpts, so nothing from it goes into the session, the agenda or a reply beyond an item's one-line title. `sweep-input` deletes folders older than two days. `apply` copies into the journal what a review needs from the folder first: the folder's name, when the sweep started, where each source started reading and how it went, and each candidate's ref, time, `why` and the item that holds it, never its text.
-
-## The reader's brief
-
-> You read the user's sources for the assist skill's sweep. Read `DIR/input.json` first. It holds `now` and `timezone`; `sources`, each with `since`, the moment the last sweep read up to, and `sinceUnix`, the same moment in Unix seconds; `slack`, the user's member id (`userId`) and the channel of their direct messages to themselves (`selfDm`); `work`, their current work; and `open`, the open agenda items from these sources with their refs.
->
-> Read only what is new since each source's `since`, oldest first, and at most 300 messages per source. When a source has more, stop at 300 and set its `readUpTo` to the newest of those you read, so the next sweep goes on from there. Send, post, react, mark as read or change nothing in any source.
->
-> Write two files in `DIR`:
->
-> - `result.json`: what needs no judgment, as `{"swept": {}, "add": [], "close": []}`. In `swept`, each source you read is `{"ok": true, "readUpTo": "<the newest moment you read up to, ISO 8601>"}`; a source you couldn't read is `{"ok": false, "error": "<why, one line>"}`, and nothing else of it goes in the file.
-> - `candidates.json`: `{"linear": ["<identifier> <title>", ...], "candidates": [...]}`. `linear` lists the Linear issues assigned to the user and in progress. Each candidate is `{"source", "ref", "link", "at", "from", "where", "why", "text"}`, where `text` is the first 400 characters of the message, cut, not summarized.
->
-> Every item and candidate carries its `source`, `ref` and `link`. An entry in `add` is `{"kind", "title", "source", "ref", "link"}` plus `due`, or `start` and `end`, when it has them. A `close` is `{"source", "ref", "reason"}`, the reason one short line.
->
-> **slack** (`slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`). A ref is `<channel id>/<message ts>` and the link is the message's permalink. Every search passes the tool's `after` parameter set to the source's `sinceUnix`, with `sort: "timestamp"` and `sort_dir: "asc"`, and follows `cursor` to the last page.
-> - Every message the user wrote in `selfDm` since `since` is a candidate, `why: "self-dm"`. Skip this when `selfDm` is missing.
-> - Messages that mention the user: search with `keywords: ["<@userId>"]`, the id filled in. Each one the user didn't write is a candidate, `why: "mention"`.
-> - Direct and group messages to the user: search with `filters: "to:me"`. Each one the user didn't write and that isn't already a candidate is a candidate, `why: "dm"`.
-> - Current work, across every channel the user can see: search for each topic, goal, session name and repository name (the last part of its path) in `work`, each issue identifier in `linear`, and the names and terms the notes in `work` turn on, at most 15 searches. Messages not from the user or a bot that aren't already candidates are candidates, `why: "topic: <the term>"`.
-> - For each open item from Slack, read its thread (the permalink's `thread_ts`, or the message's own ts). When the user replied in it after the item's `createdAt` and the item is a todo, close it: "you replied in the thread". When someone else replied to a waiting item, close it, "<name> answered", and make their reply a candidate.
->
-> **linear** (`list_issues`, `get_notifications`, `list_comments`). A ref is the issue identifier, or the comment id for a comment; the link is its URL.
-> - An issue assigned to the user since `since` and not started: add a todo, "<identifier>: <title>", with `due` from its due date.
-> - Issues assigned to the user and in progress: list them in `linear`.
-> - Notifications since `since` where someone mentions the user or comments on their issue: candidates, `why: "linear"`.
-> - Each open item from Linear: close it when its issue is done or cancelled ("<identifier> is done"), or no longer assigned to the user ("<identifier> was reassigned").
->
-> **mail** (the Microsoft 365 connector's mail search). A ref is the message id; the link is its web link, and a message without one is skipped.
-> - Messages to the user received since `since`, not from the user, and not newsletters, notifications or automated mail: candidates, `why: "mail"`, or `"mail cc"` when the user is only copied.
-> - Each open item from mail: close it when the user replied in its conversation after the item's `createdAt` ("you replied").
->
-> Reply with one line: the number of candidates and each source's outcome, such as `12 candidates; slack ok, linear ok`.
 
 ## The judge's brief
 

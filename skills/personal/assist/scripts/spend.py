@@ -4,8 +4,9 @@ Plan usage is reported for the whole account only, in whole percent. The assista
 transcripts Claude Code keeps on this machine in ASSIST_PROJECTS_DIR (default ~/.claude/projects): each response's
 tokens, priced at the API's rates for its model, give a cost. At each morning brief the session records the account's
 weekly usage. The machine's cost between two records, over the points usage rose between them, is what one percent
-costs; the assistant's cost today over that is its share. Usage on other machines makes a percent look cheaper, so
-the estimate errs high, which is the safe side for a cap.
+costs; the assistant's cost today over that is its share. Its sweep readers run as sessions of their own (reader.py),
+so the agenda keeps their ids and their transcripts count as the assistant's. Usage on other machines makes a percent
+look cheaper, so the estimate errs high, which is the safe side for a cap.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from times import iso, parse_moment
 
 MIN_RISE = 2  # points of weekly usage between two records before they price a percent
 SAME_WEEK = timedelta(hours=1)  # two reset times this close are the same usage week
+READERS_KEPT = timedelta(days=3)  # the brief asks for yesterday's spend, the oldest any caller wants
 
 
 @dataclass(frozen=True)
@@ -123,9 +125,18 @@ def record(agenda: dict, now: datetime, tz: tzinfo, percent: object, resets: obj
                           "today": share(agenda, session, today, now)}}
 
 
+def reader_started(agenda: dict, now: datetime, session: str) -> None:
+    """Records a sweep reader's session, which runs apart from the assistant's, so the assistant's spend counts it.
+    Readers older than the oldest spend asked for are let go."""
+    readers = [r for r in agenda["usage"].get("readers", []) if now - datetime.fromisoformat(r["at"]) < READERS_KEPT]
+    agenda["usage"]["readers"] = [*readers, {"session": session, "at": iso(now)}]
+
+
 def share(agenda: dict, session: str | None, start: datetime, end: datetime) -> dict:
-    """The assistant's cost between two moments, and the percent of the weekly limit it comes to once priced."""
-    usd = cost(session_files(session), start, end) if session else 0.0
+    """The assistant's cost between two moments, its sweep readers' included, and the percent of the weekly limit it
+    comes to once priced."""
+    readers = [file for r in agenda["usage"].get("readers", []) for file in session_files(r["session"])]
+    usd = cost([*(session_files(session) if session else []), *readers], start, end)
     price = agenda["usage"].get("usdPerPercent")
     return {"usd": round(usd, 4), "percent": round(usd / price, 2) if price else None}
 

@@ -64,6 +64,13 @@ class Cost(SpendTestCase):
         self.transcript(ASSISTANT, at("23:00", "2026-12-01"), "claude-sonnet-5-5", {"input_tokens": M})
         self.assertEqual(self.usage(20)["assistant"]["today"], {"usd": 2.5, "percent": None})
 
+    def test_a_sweep_readers_turns_count_as_the_assistants(self):
+        self.fake_claude()
+        reader = self.ok("read", self.ok("sweep-input", "slack")["dir"])["session"]
+        self.transcript(reader, at("08:30"), "claude-haiku-5-5", {"output_tokens": M}, project="-sweeps")
+        self.transcript("other-1", at("08:40"), "claude-haiku-5-5", {"output_tokens": M}, project="-sweeps")
+        self.assertEqual(self.usage(20)["assistant"]["today"]["usd"], 0.5)
+
     def test_a_response_in_two_transcripts_counts_once(self):
         self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {"input_tokens": M}, n=900)
         self.transcript(ASSISTANT, at("08:00"), "claude-sonnet-5-5", {"input_tokens": M}, n=900, subagent=True)

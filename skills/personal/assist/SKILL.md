@@ -16,7 +16,7 @@ description: Make this long-running session on the devbox the user's assistant. 
 | `setup` | `reference/setup.md` | the settings file, the connectors checked, the calendars' links explained, the user's Slack ids, the view installed |
 | `/jot <words>` in any session, and presses in the pane | `reference/assistant.md`, The view | an item added at once, a jotted to-do or waiting-on read for a time, a draft |
 
-`reference/sweep.md` says how a sweep runs: a Haiku agent reads the sources, a Sonnet agent judges what it found, and `agenda.py apply` applies the result in one step. The heartbeat reads the devbox's sessions and goals and the user's calendars itself, with no agent (`scripts/devbox.py`, `scripts/calendars.py`).
+`reference/sweep.md` says how a sweep runs: a Haiku reader in a `claude -p` of its own on the devbox reads the sources (`scripts/reader.py`), so it keeps reading while the user's Mac is offline, a Sonnet agent judges what it found, and `agenda.py apply` applies the result in one step. The heartbeat reads the devbox's sessions and goals and the user's calendars itself, with no agent (`scripts/devbox.py`, `scripts/calendars.py`).
 
 `view/` is the view, a Claude Code mod (`reference/setup.md`, step 5): a pane beside the assistant session, a band above the prompt in every session, `/jot` and `/assist-view`.
 

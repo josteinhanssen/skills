@@ -67,6 +67,15 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object, given: object = 
     return result
 
 
+def as_asked(doc: object, given: object) -> object:
+    """The result with `swept` holding only the sources the sweep's input named, when there is an input: a reader that
+    reports on a source it wasn't asked to read, such as one not connected, leaves that source's state alone."""
+    asked = given.get("sources") if isinstance(given, dict) else None
+    if not isinstance(asked, dict) or not isinstance(doc, dict) or not isinstance(doc.get("swept"), dict):
+        return doc
+    return {**doc, "swept": {source: outcome for source, outcome in doc["swept"].items() if source in asked}}
+
+
 def _given(given: object, key: str) -> dict[str, dict]:
     """The entries of a list in the sweep's input, by id."""
     found = given.get(key) if isinstance(given, dict) else None

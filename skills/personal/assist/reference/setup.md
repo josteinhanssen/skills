@@ -30,6 +30,8 @@ A source is swept only when it is in `sources` and the session has its connector
 
 Put each source whose connector is there in `sources`. For one that is missing, tell the user to connect it on claude.ai (Settings, Connectors) and start a new assistant session afterwards; a session loads its connectors when it starts.
 
+The session uses its connectors for drafts and the pane's Context. A sweep's reader is a `claude -p` of its own on the devbox (`reference/sweep.md`), so it signs in with the devbox's own login rather than the desktop app's and gets the same claude.ai connectors through it. That way it keeps reading while the user's Mac is offline. If `claude` on the devbox has never been signed in, ask the user to run `claude` in a terminal there and `/login` with the same account. The first sweep shows whether the reader reached each source: one it can't reach fails, with the reason.
+
 Microsoft 365 needs two things only others can do, once:
 - the Claude organization's owner enables the connector for the organization;
 - a Global Administrator of the Microsoft tenant grants consent for it, even for reading. The administrator can do it without a Claude account; Anthropic's guide, [Set up the Microsoft 365 connector](https://support.claude.com/en/articles/12542951-set-up-the-microsoft-365-connector), has the steps.
