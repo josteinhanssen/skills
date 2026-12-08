@@ -19,6 +19,18 @@ TODAY = "2026-12-02T09:00:00+01:00"
 DEAD_PID = 99_999_999  # above Linux's highest pid_max, so never a live process
 LINK = "https://example.slack.com/archives/C1/p1"
 ASSISTANT = "assistant-1"
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys, time
+brief = sys.stdin.read()
+folder = pathlib.Path(sys.argv[sys.argv.index("--add-dir") + 1])
+(folder / "called.json").write_text(json.dumps({"args": sys.argv[1:], "env": sorted(os.environ), "cwd": os.getcwd(),
+                                                "brief": brief}))
+"""
+READER_SUCCEEDS = """
+(folder / "result.json").write_text(json.dumps({"swept": {}, "add": [], "close": []}))
+(folder / "candidates.json").write_text(json.dumps({"linear": [], "candidates": [{"ref": "1"}, {"ref": "2"}]}))
+print(json.dumps({"type": "result", "is_error": False, "result": "2 candidates;\\nslack ok, linear ok"}))
+"""
 
 
 def at(clock: str, day: str = "2026-12-02", offset: str = "+01:00") -> str:
@@ -92,6 +104,14 @@ class AgendaTestCase(unittest.TestCase):
         """A CLI session file. A live session uses this test's own pid."""
         record = {"pid": pid, "sessionId": session, "status": "idle", "kind": "interactive", **fields}
         (self.sessions / f"{pid}-{session}.json").write_text(json.dumps(record))
+
+    def fake_claude(self, then: str = READER_SUCCEEDS) -> None:
+        """A `claude` for `agenda.py read` to run. It keeps how it was called in the sweep's folder as `called.json`,
+        then runs `then`, Python with the sweep's `folder` at hand."""
+        script = self.root / "claude"
+        script.write_text(FAKE_CLAUDE + then)
+        script.chmod(0o755)
+        self.env["ASSIST_CLAUDE"] = str(script)
 
     def become_assistant(self) -> None:
         self.session_file(ASSISTANT, os.getpid())

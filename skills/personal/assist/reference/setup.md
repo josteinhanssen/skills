@@ -20,21 +20,25 @@ Write the file with the settings that differ from the defaults, plus `sources` (
 
 ## 2. The connectors
 
-A source is swept only when it is in `sources` and the session has its connector. Look for each connector's tools with ToolSearch:
+A source is swept only when it is in `sources` and its connector is connected on claude.ai. The connectors are used twice: the session uses its own for drafts and the pane's Context, and a sweep's reader, a `claude -p` of its own on the devbox (`reference/sweep.md`), signs in with the devbox's own login and gets the same claude.ai connectors through it, so it keeps reading while the user's Mac is offline.
+
+Look for each connector's tools in this session with ToolSearch:
 
 | Source | Connector | Tools |
 |---|---|---|
 | `slack` | Slack | `slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`, `slack_send_message_draft` |
-| `linear` | Linear | `list_issues`, `get_notifications`, `list_comments` |
+| `linear` | Linear | `list_issues`, `get_issue`, `get_notifications`, `list_comments` |
 | `mail` | Microsoft 365 | its mail search |
 
 Put each source whose connector is there in `sources`. For one that is missing, tell the user to connect it on claude.ai (Settings, Connectors) and start a new assistant session afterwards; a session loads its connectors when it starts.
+
+Then check the devbox's own sign-in, which the reader uses: `env -i HOME="$HOME" PATH="$PATH" claude auth status | python3 -c 'import json, sys; print(json.load(sys.stdin)["loggedIn"])'` prints `True`. When it doesn't, ask the user to run `claude` in a terminal on the devbox and `/login` with the same account. The first sweep shows whether the reader reached each source: one it can't reach fails, with the reason.
 
 Microsoft 365 needs two things only others can do, once:
 - the Claude organization's owner enables the connector for the organization;
 - a Global Administrator of the Microsoft tenant grants consent for it, even for reading. The administrator can do it without a Claude account; Anthropic's guide, [Set up the Microsoft 365 connector](https://support.claude.com/en/articles/12542951-set-up-the-microsoft-365-connector), has the steps.
 
-Until both are done, `mail` stays out of `sources`, and the assistant runs on Slack, Linear, the devbox and the calendars. The calendars never need the connector (step 3).
+Until both are done, `mail` stays out of `sources`, and the assistant runs on Slack, Linear, the devbox and the calendars. The calendars never need the connector (step 3). Once it works, the connector's mail tools must be named in `READ_TOOLS` in `scripts/reader.py`: the reader may call only the tools named there, so until then mail fails to read.
 
 ## 3. The calendars
 

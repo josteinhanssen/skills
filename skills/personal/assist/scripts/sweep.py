@@ -18,7 +18,9 @@ The result, every part optional:
 A malformed entry refuses the whole document, so a result lands whole or not at all. What the user changed while
 the sweep ran doesn't: an attach to an item they deleted is skipped. An added item whose ref the agenda already
 holds is merged into that item if it is open, and ignored if it is closed. `readUpTo` defaults to now; a failed
-source keeps the time it last read up to and counts its failures in a row, which the result's `failed` reports.
+source keeps the time it last read up to and counts its failures in a row, which the result's `failed` reports. When
+the result comes from a sweep's folder, `swept` counts only for the sources its input named: a reader that reports on
+a source it wasn't asked to read, such as one that isn't connected, leaves that source's state alone.
 """
 from __future__ import annotations
 
@@ -48,7 +50,7 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object, given: object = 
     if unknown:
         raise Refusal(f"a sweep's result has no {', '.join(unknown)}; its parts are {', '.join(KEYS)}")
     result: dict = {name: [] for name in ("added", "merged", "ignored", "attached", "closed", "skipped", "marked")}
-    result["failed"] = _located("swept", _swept, agenda, now, tz, doc.get("swept", {}))
+    result["failed"] = _located("swept", _swept, agenda, now, tz, _swept_asked(doc, given))
     for where, entry in _entries(doc, "add", ADD_KEYS):
         _located(where, _add, agenda, now, tz, entry, result)
     for where, entry in _entries(doc, "attach", {"id"} | REF_KEYS):
@@ -65,6 +67,15 @@ def apply(agenda: dict, now: datetime, tz: tzinfo, doc: object, given: object = 
         for key in [key for key in offered if key not in result["marked"]]:
             _mark(agenda, now, {"id": key, "routine": False}, offered, relatable, result)
     return result
+
+
+def _swept_asked(doc: dict, given: object) -> object:
+    """The result's `swept`, holding only the sources the sweep's input named when there is an input."""
+    swept = doc.get("swept", {})
+    asked = given.get("sources") if isinstance(given, dict) else None
+    if not isinstance(asked, dict) or not isinstance(swept, dict):
+        return swept
+    return {source: outcome for source, outcome in swept.items() if source in asked}
 
 
 def _given(given: object, key: str) -> dict[str, dict]:
@@ -111,7 +122,7 @@ def journaled(agenda: dict, now: datetime, doc: dict, folder: str | None = None,
             entry["since"] = {source: start["since"] for source, start in given["sources"].items()
                               if isinstance(start, dict) and isinstance(start.get("since"), str)}
     entry["swept"] = {source: {key: outcome[key] for key in OUTCOME_KEYS if key in outcome}
-                      for source, outcome in doc.get("swept", {}).items()}
+                      for source, outcome in _swept_asked(doc, given).items()}
     candidates = found.get("candidates") if isinstance(found, dict) else None
     if isinstance(candidates, list):
         entry["candidates"] = [_candidate(agenda, c) for c in candidates if isinstance(c, dict)]

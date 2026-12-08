@@ -7,6 +7,7 @@ exits 10 when it leaves the session something to do.
     agenda.py add todo "Renew the certificate" --due 2026-12-04 --remind 2026-12-04T09:00
     agenda.py add todo "Reply to Kari" --source slack --ref C1/1700000000.0001 --link https://...
     agenda.py view                     the sections, notes, links, next event, sources and log
+    agenda.py read DIR                 a sweep's reader, in a claude of its own on the devbox (see reader.py)
     agenda.py apply result.json        a sweep's result, whole or not at all (see sweep.py)
     agenda.py due                      reminders whose time has come
     agenda.py clock                    working day, working hours, quiet, and whether the brief is due
@@ -16,7 +17,8 @@ exits 10 when it leaves the session something to do.
 Paths: ASSIST_STATE_DIR (default ~/.local/state/assist) holds the agenda, ASSIST_CONFIG (default
 ~/.config/assist/config.json) the settings, ASSIST_SESSIONS_DIR (default ~/.claude/sessions) the CLI's session
 files, ASSIST_GOAL_WORKSPACES (default ~/.cache/deliver/slots/goal-workspaces) pursue's list of goal workspaces,
-and ASSIST_PROJECTS_DIR (default ~/.claude/projects) the transcripts. ASSIST_NOW fixes the clock, for tests.
+and ASSIST_PROJECTS_DIR (default ~/.claude/projects) the transcripts. ASSIST_NOW fixes the clock, ASSIST_CLAUDE names
+the `claude` a reader runs, and ASSIST_READER_SECONDS says how long it may take, for tests.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ import current_work
 import items
 import journal
 import owner
+import reader
 import settings
 import spend
 import store
@@ -201,6 +204,13 @@ def _sweep_input(args, config, now):
         return sweep_input.prepare(agenda, now, config, _working(agenda, config), args.sources, store.state_dir())
 
 
+def _read(args, config, now):
+    reading = reader.Reading.of(args.dir, store.state_dir())
+    with _changing() as agenda:  # recorded before it runs, so a run that is stopped still counts in the spend
+        spend.reader_started(agenda, now, reading.session)
+    return reader.run(reading)  # outside the lock: presses don't wait on the reader
+
+
 def _topic(change):
     def run(args, config, now):
         with _changing() as agenda:
@@ -286,6 +296,8 @@ def _parser() -> argparse.ArgumentParser:
     sweep_input = command("sweep-input", _sweep_input,
                           "make a folder for a sweep of these sources and write its input there")
     sweep_input.add_argument("sources", nargs="*", help=", ".join(items.AGENT_SOURCES))
+    command("read", _read, "run a sweep's reader on the devbox, in a claude of its own, and say how it went") \
+        .add_argument("dir", help="the folder `sweep-input` made")
     command("briefed", _briefed, "record that today's morning brief was given")
 
     off = command("off", _off, "mark the user's days off, from the first to the last day given")
