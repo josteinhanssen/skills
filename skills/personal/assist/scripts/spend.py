@@ -23,6 +23,7 @@ from times import iso, parse_moment
 MIN_RISE = 2  # points of weekly usage between two records before they price a percent
 SAME_WEEK = timedelta(hours=1)  # two reset times this close are the same usage week
 READERS_KEPT = timedelta(days=3)  # the brief asks for yesterday's spend, the oldest any caller wants
+READER_RUNS = timedelta(minutes=10)  # longer than reader.py lets a reader run
 
 
 @dataclass(frozen=True)
@@ -85,10 +86,11 @@ def cost(files: list[Path], start: datetime, end: datetime) -> float:
     return sum(responses.values())
 
 
-def session_files(session: str) -> list[Path]:
-    """A session's transcript and its agents' transcripts."""
+def sessions_files(sessions: set[str]) -> list[Path]:
+    """These sessions' transcripts and their agents' transcripts, found in one pass over the projects."""
     projects = projects_dir()
-    return sorted([*projects.glob(f"*/{session}.jsonl"), *projects.glob(f"*/{session}/subagents/*.jsonl")])
+    return sorted([*(f for f in projects.glob("*/*.jsonl") if f.stem in sessions),
+                   *(f for f in projects.glob("*/*/subagents/*.jsonl") if f.parent.parent.name in sessions)])
 
 
 def machine_files(since: datetime) -> list[Path]:
@@ -128,15 +130,16 @@ def record(agenda: dict, now: datetime, tz: tzinfo, percent: object, resets: obj
 def reader_started(agenda: dict, now: datetime, session: str) -> None:
     """Records a sweep reader's session, which runs apart from the assistant's, so the assistant's spend counts it.
     Readers older than the oldest spend asked for are let go."""
-    readers = [r for r in agenda["usage"].get("readers", []) if now - datetime.fromisoformat(r["at"]) < READERS_KEPT]
+    readers = [r for r in agenda["usage"].get("readers", []) if now - parse_moment(r["at"], now.tzinfo) < READERS_KEPT]
     agenda["usage"]["readers"] = [*readers, {"session": session, "at": iso(now)}]
 
 
 def share(agenda: dict, session: str | None, start: datetime, end: datetime) -> dict:
-    """The assistant's cost between two moments, its sweep readers' included, and the percent of the weekly limit it
-    comes to once priced."""
-    readers = [file for r in agenda["usage"].get("readers", []) for file in session_files(r["session"])]
-    usd = cost([*(session_files(session) if session else []), *readers], start, end)
+    """The assistant's cost between two moments, with its sweep readers' that ran then, and the percent of the weekly
+    limit it comes to once priced."""
+    readers = {r["session"] for r in agenda["usage"].get("readers", [])
+               if start - READER_RUNS < parse_moment(r["at"], start.tzinfo) < end}
+    usd = cost(sessions_files({session, *readers} - {None}), start, end)
     price = agenda["usage"].get("usdPerPercent")
     return {"usd": round(usd, 4), "percent": round(usd / price, 2) if price else None}
 

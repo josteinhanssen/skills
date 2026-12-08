@@ -91,6 +91,13 @@ class Sweeps(JournalTestCase):
         entry = self.journal()[-1]
         self.assertEqual((entry["swept"], entry["candidates"][0]["item"]), (failed["swept"], None))
 
+    def test_a_source_the_sweep_did_not_read_keeps_its_state(self):
+        not_asked = {"mail": {"ok": False, "error": "its tools aren't connected on the devbox"}}
+        applied = self.apply_from(self.sweep_folder(), {"swept": {**SLACK_OK, **not_asked}})
+        agenda = json.loads((self.root / "state" / "agenda.json").read_text())
+        self.assertEqual((applied["failed"], list(agenda["sources"]), list(self.journal()[-1]["swept"])),
+                         ({}, ["slack"], ["slack"]))
+
     def test_a_result_from_stdin_is_journaled_with_its_outcome(self):
         self.apply({"swept": {"slack": {"ok": False, "error": "rate limited"}}}, now=at("09:15"))
         self.assertEqual(self.journal(), [

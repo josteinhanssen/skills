@@ -56,9 +56,24 @@ def folder_of(result: str, state: Path) -> dict:
     if result == "-":
         return {}
     folder = Path(result).resolve().parent
-    if folder.parent != (state / "sweeps").resolve():
+    if not is_sweep_folder(folder, state):
         return {}
-    return {"folder": folder.name, "given": _json(folder / "input.json"), "found": _json(folder / "candidates.json")}
+    return {"folder": folder.name, "given": given(folder), "found": found(folder)}
+
+
+def is_sweep_folder(folder: Path, state: Path) -> bool:
+    """Whether a folder is one `prepare` made."""
+    return folder.resolve().parent == (state / "sweeps").resolve() and (folder / "input.json").is_file()
+
+
+def given(folder: Path) -> object:
+    """A sweep's input, or None when it can't be read."""
+    return _json(folder / "input.json")
+
+
+def found(folder: Path) -> object:
+    """What the sweep's reader left for the judge, or None when it left nothing readable."""
+    return _json(folder / "candidates.json")
 
 
 def _open(agenda: dict, keys: tuple[str, ...], keep) -> list[dict]:

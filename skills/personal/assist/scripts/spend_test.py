@@ -66,7 +66,7 @@ class Cost(SpendTestCase):
 
     def test_a_sweep_readers_turns_count_as_the_assistants(self):
         self.fake_claude()
-        reader = self.ok("read", self.ok("sweep-input", "slack")["dir"])["session"]
+        reader = self.ok("read", self.ok("sweep-input", "slack", now=at("08:25"))["dir"], now=at("08:25"))["session"]
         self.transcript(reader, at("08:30"), "claude-haiku-5-5", {"output_tokens": M}, project="-sweeps")
         self.transcript("other-1", at("08:40"), "claude-haiku-5-5", {"output_tokens": M}, project="-sweeps")
         self.assertEqual(self.usage(20)["assistant"]["today"]["usd"], 0.5)
