@@ -50,7 +50,7 @@ Check the workspace (`reference/setup.md`, Check). A missing piece that only the
    - Mark which batches can build at the same time: different repositories, or areas no ticket of the other touches.
    - Mark a batch that needs an earlier batch's code as stacked on it.
 7. **The heartbeat.** CronCreate with cron `7,37 * * * *`, recurring, and this prompt: `pursue heartbeat <slug>: run goal.py heartbeat from the workspace root and act on what it prints (pursue reference/goal.md, Heartbeat).` Then run `goal.py set heartbeat.kind=recurring heartbeat.cronId=<id> heartbeat.createdAt=<now>`. Every heartbeat prompt, recurring or one-shot, starts with `pursue heartbeat <slug>`, because the Stop hook looks for it.
-8. **Usage.** Read plan usage with the session-management `get_usage` tool, then run `goal.py cap --weekly <percent> --resets <reset time>`.
+8. **Usage.** Run `goal.py cap`. It reads plan usage from this machine's own `claude` with `DELIVER/scripts/usage.py`. Never read it with the desktop app's `get_usage` tool: that is a Mac-bound tool, and at night it waits for a Mac that doesn't answer.
 9. **The first status.** Give the user, in one message:
    - the goal as written;
    - the tickets with their lanes and reasons;
@@ -82,9 +82,10 @@ The goal moves when you start work: a batch whose tickets are unblocked, the nex
   - Its pull request opens only after the earlier batch has merged. Before that, merge `origin/<into>` into the scratch worktree as run.md 5.1 does, push, and record the new `reviewedHead`. A conflict goes to a fixer as `merge fix`.
   - If the earlier batch is reverted, park this one on the same question.
 - **Full test rungs** take the workspace lock. Run `goal.py lock acquire --name full-rung --holder <batch slug>` before the local part of run.md 5.1's full rung (and of a quick batch's), and `release` with the same holder after it. Batch pipelines run on the host and take no lock. When someone else holds the lock, run the rung after they finish, or at the next heartbeat. The rung itself runs through `run-quiet.sh --rung <repository> <full or full-local>`, as run.md 5.1 says: the lock keeps two of this workspace's rungs apart, and the slots keep them within the machine's memory alongside every other session's work.
-- **Usage.** After every ticket, read usage and run `goal.py cap`.
+- **Usage.** After every ticket, run `goal.py cap`.
   - Exit 3 means the day's cap is reached. Start no new ticket, and let running tickets finish. Batches whose tickets are all merged go on through review and delivery, as run.md's cap rule says.
   - Then run `goal.py wait --cap --until <the next working day's start> --reason "daily cap"`. The cap wait stops only new tickets: the heartbeat and the Stop hook keep batches already in flight moving.
+  - A reading up to two hours old stands in when `claude` gives no new one, and `cap` says so. Exit 4 means no reading for longer. Start no new ticket, and run the `goal.py wait --cap` it prints, which retries in 30 minutes. Unless an open question already asks it, raise an action question that blocks nothing (`--blocks ''`): the user checks the machine's `claude` login. Batches in flight carry on as they do at the cap.
 - **Long waits.** When a wait runs longer than two hours and nothing is in flight, replace the recurring heartbeat with a one-shot heartbeat at the wait's end:
   1. CronDelete the recurring heartbeat.
   2. CronCreate with `recurring: false`, pinned to that minute, with the same prompt.
@@ -262,7 +263,7 @@ The heartbeat prompt arrives while the session is idle. Run `goal.py heartbeat`:
 - **Exit 10**: act on each line it printed:
   - **The goal is done, paused or blocked**: CronDelete the heartbeat.
   - **Make the recurring heartbeat** (after a one-shot one, a resume, an answer, or the seven-day expiry): CronDelete any old job, then step 1.7 again.
-  - **The wait is over**: read usage, run `goal.py cap`, run `goal.py wait --clear`, and carry on.
+  - **The wait is over**: run `goal.py wait --clear`, then `goal.py cap`, act on its exit as **Usage** says, and carry on.
   - **A merge round is due**: run **Merge rounds**.
   - **Check each batch in flight**: from its root, run `workflow.py agents <latest run id>`, and handle what you find as run.md's Liveness says. An agent the user killed is relaunched (**Deliver-lane batches**). When nothing is in flight, take the next step that can move, or record a wait until the next merge round.
   - **The Stop hook has never run**: make it an open question, using `reference/setup.md`, Stop hook.
