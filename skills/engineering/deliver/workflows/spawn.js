@@ -58,8 +58,11 @@ async function secondModel(a) {
   } catch (error) {
     report = `${UNAVAILABLE}: the wrapper agent failed: ${error && error.message ? error.message : error}`
   }
-  if (report && !report.trimStart().startsWith(UNAVAILABLE)) return [[label, report]]
-  const why = report ? report.trim().split('\n')[0] : `${UNAVAILABLE}: the wrapper ended without a report`
+  // codex.py prints the UNAVAILABLE line alone and no findings report holds one, so a line that starts
+  // with it means Codex didn't review, even when the wrapper wrapped it in words of its own.
+  const unavailable = report && report.split('\n').map(line => line.trim()).find(line => line.startsWith(UNAVAILABLE))
+  if (report && !unavailable) return [[label, report]]
+  const why = unavailable || `${UNAVAILABLE}: the wrapper ended without a report`
   return [[label, why], ...(await inPlace(a, why))]
 }
 
