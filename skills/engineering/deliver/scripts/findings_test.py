@@ -83,6 +83,24 @@ class TallyTest(unittest.TestCase):
         self.assertEqual(counts["claude-opus-5-5"], {"raised": 3, "fixed": 1, "disputed": 0, "too big": 1})
         self.assertEqual(set(counts), {"gpt-6.2-astra", "claude-opus-5-5"}, "a file naming no model holds no model's findings")
 
+    def test_stand_in_lines_count_in_order_within_their_severity(self):
+        (self.batch / "bot-review.md").write_text(
+            "Reviewed head abc\n\nReviewed by: gpt-6.2-astra; Codex CLI 0.175.0\n\n"
+            "Should-fix api/a.py:3: A missing check. Fix: Add it.\nBlocking api/b.py:9: A race. Fix: Lock.\n"
+            "Should-fix api/c.py:1: Another. Fix: Fix it.\n\n## Follow-ups\nnone\n")
+        self.assertEqual(findings.numbered_findings((self.batch / "bot-review.md").read_text()),
+                         {"Blocking": {1}, "Should-fix": {1, 2}, "Nit": set()})
+        counts = findings.tally(self.batch, [FIXER_REPORT, "bot-review.md Should-fix 2: fixed in 1234567"])
+        self.assertEqual(counts["gpt-6.2-astra"], {"raised": 6, "fixed": 2, "disputed": 2, "too big": 0})
+
+    def test_verdict_lines_may_carry_markdown_and_ranges(self):
+        report = ("`findings-correctness.md` Blocking 1: fixed in 1a2b3c4\n"
+                  "**correctness Should-fix 1-2**: disputed: the caller checks it\n"
+                  "- quality Nit 1 and 2: too big: a module of its own\n")
+        self.assertEqual(findings.verdicts(report), {
+            ("correctness", "Blocking", 1): "fixed", ("correctness", "Should-fix", 1): "disputed",
+            ("correctness", "Should-fix", 2): "disputed", ("quality", "Nit", 1): "too big", ("quality", "Nit", 2): "too big"})
+
     def test_a_later_verdict_wins(self):
         counts = findings.tally(self.batch, [FIXER_REPORT, "findings-correctness.md Should-fix 2: fixed in 9999999"])
         self.assertEqual(counts["gpt-6.2-astra"], {"raised": 3, "fixed": 2, "disputed": 1, "too big": 0})
@@ -136,6 +154,26 @@ class ReviewedByTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(text, CODEX_FINDINGS)
         self.assertNotIn("haiku", text)
+
+    def test_a_second_model_report_is_saved_from_the_file_codex_py_wrote(self):
+        saved = Path(self.tmp.name) / "correctness.md"
+        saved.write_text(CODEX_FINDINGS)
+        out = Path(self.tmp.name) / "findings-correctness.md"
+        result = subprocess.run([sys.executable, str(HERE / "save-report.py"), "--file", str(saved), "--heading",
+                                 "# Correctness findings", "--reviewed-by", "--out", str(out)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out.read_text(), CODEX_FINDINGS)
+        self.assertIn("Reviewed by: gpt-6.2-astra;", result.stdout)
+        section = subprocess.run([sys.executable, str(HERE / "save-report.py"), "--file", str(saved), "--section",
+                                  "## Follow-up", "--out", str(out)], capture_output=True, text=True)
+        self.assertEqual(section.returncode, 0, section.stderr)
+        self.assertTrue(out.read_text().startswith("## Follow-up\n1. api/d.py:4"))
+        bare = Path(self.tmp.name) / "bare.md"
+        bare.write_text("# Correctness findings: b1\n\n## Blocking\nnone\n")
+        refused = subprocess.run([sys.executable, str(HERE / "save-report.py"), "--file", str(bare), "--reviewed-by",
+                                  "--out", str(out)], capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("no `Reviewed by:` line", refused.stderr)
 
     def test_without_the_flag_the_report_is_saved_as_it_stands(self):
         self.transcript("a3", "# Quality findings: b1\n## Nit", "claude-opus-5-5")

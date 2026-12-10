@@ -8,13 +8,16 @@ Usage (from the directory that holds `.deliver/`, as cost.py runs):
 Every saved findings file names the model that reviewed in a `Reviewed by: <model>` line under its
 heading: `save-report.py` writes it from the reviewer's transcript, and `codex.py` writes it into
 the second model's report. A finding is a numbered item under `## Blocking`, `## Should-fix` or
-`## Nit` in a file of `.deliver/<slug>/` that has such a line; a file without one (the checks'
-failures) holds no model's findings, and a spot check's (`findings-<axis>-spot.md`) goes to no
-fixer, so it isn't counted.
+`## Nit` in a file of `.deliver/<slug>/` that has such a line, or a line that starts with its
+severity, as the stand-in reviewer writes them (`Should-fix <file>:<line>: ...`), numbered in order
+within its severity. A file without such a line (the checks' failures, the bot's own review) holds
+no model's findings, and a spot check's (`findings-<axis>-spot.md`) goes to no fixer, so it isn't
+counted.
 
 The fixer reports one line per finding, `<file> <heading> <n>: fixed in <sha>`, `... disputed:
 <reason>` or `... too big: <why>`, where <file> is the findings file, with or without its
-`findings-` prefix and `.md`. `tally` reads those lines from the final report of every agent
+`findings-` prefix and `.md`. Backticks and bold around the parts don't matter, and <n> may be a
+list or a range (`1, 3`, `2-4`). `tally` reads those lines from the final report of every agent
 labelled `fixer` in the batch's `fixer` runs, and prints one line per model: the findings it raised,
 and how many the fixer fixed, disputed or found too big. A finding the fixer gave no verdict on, or
 whose file it named some other way, counts as raised only. When a continuation fixer answers a
@@ -39,9 +42,10 @@ HEADINGS = ("Blocking", "Should-fix", "Nit")
 VERDICTS = ("fixed", "disputed", "too big")
 MODEL_LINE = re.compile(r"^Reviewed by:\s*(?P<model>[^;\n]+)", re.MULTILINE)
 NUMBERED = re.compile(r"^\s*(\d+)\.\s")
+PREFIXED = re.compile(r"^(Blocking|Should-fix|Nit)\s+\S+:")
 VERDICT_LINE = re.compile(
-    r"(?P<file>[\w./-]+?)(?:\.md)?\s+(?P<heading>Blocking|Should-fix|Nit)\s+(?P<numbers>\d+(?:\s*(?:,|and)\s*\d+)*)"
-    r"\s*:\s*(?P<verdict>fixed|disputed|too big)", re.IGNORECASE)
+    r"(?P<file>[\w./-]+?)(?:\.md)?\s+(?P<heading>Blocking|Should-fix|Nit)\s+"
+    r"(?P<numbers>\d+(?:\s*(?:,|and|-|–|to)\s*\d+)*)\s*:\s*(?P<verdict>fixed|disputed|too big)", re.IGNORECASE)
 CELL_PART = re.compile(r"(?P<model>[^;]+?) (?P<raised>\d+)(?: \((?P<verdicts>[^)]*)\))?$")
 
 
@@ -52,10 +56,14 @@ def model_of(text: str) -> str | None:
 
 
 def numbered_findings(text: str) -> dict[str, set[int]]:
-    """The numbers of the items under each of Blocking, Should-fix and Nit."""
+    """The numbers of the items under each of Blocking, Should-fix and Nit, and of the lines that start with one."""
     found: dict[str, set[int]] = {heading: set() for heading in HEADINGS}
     current = None
     for line in text.splitlines():
+        prefixed = PREFIXED.match(line)
+        if prefixed:
+            found[prefixed.group(1)].add(len(found[prefixed.group(1)]) + 1)
+            continue
         if line.startswith("## "):
             title = line[3:].strip()
             current = title if title in HEADINGS else None
@@ -80,13 +88,22 @@ def verdicts(report: str) -> dict[tuple[str, str, int], str]:
     """(file key, heading, number) -> fixed, disputed or too big, from a fixer's report. A later line wins."""
     found: dict[tuple[str, str, int], str] = {}
     for line in report.splitlines():
-        match = VERDICT_LINE.search(line)
+        match = VERDICT_LINE.search(re.sub(r"[`*]", "", line))
         if not match:
             continue
         heading = next(h for h in HEADINGS if h.lower() == match.group("heading").lower())
-        for number in re.findall(r"\d+", match.group("numbers")):
-            found[(file_key(match.group("file")), heading, int(number))] = match.group("verdict").lower()
+        for number in numbers_in(match.group("numbers")):
+            found[(file_key(match.group("file")), heading, number)] = match.group("verdict").lower()
     return found
+
+
+def numbers_in(text: str) -> list[int]:
+    """`1, 3 and 5` or `2-4`: the numbers it names, a range's included."""
+    numbers: list[int] = []
+    for part in re.split(r"\s*(?:,|and)\s*", text):
+        bounds = [int(n) for n in re.findall(r"\d+", part)]
+        numbers += list(range(bounds[0], bounds[-1] + 1)) if len(bounds) == 2 and bounds[0] <= bounds[1] else bounds
+    return numbers
 
 
 def tally(batch_dir: Path, fixer_reports: list[str]) -> dict[str, dict[str, int]]:

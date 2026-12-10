@@ -47,30 +47,34 @@ out = Path(args[args.index("-o") + 1])
 with open(os.environ["FAKE_CODEX_LOG"], "a") as log:
     root = args[args.index("-C") + 1]
     log.write(json.dumps({"args": args, "root": root, "rootExists": os.path.isdir(root), "prompt": prompt,
-                          "profile": os.environ.get("DELIVER_PROFILE")}) + "\n")
+                          "profile": os.environ.get("DELIVER_PROFILE"), "home": str(home), "pid": os.getpid()}) + "\n")
 thread = str(uuid.uuid4())
 print(json.dumps({"type": "thread.started", "thread_id": thread}), flush=True)
 print(json.dumps({"type": "turn.started"}), flush=True)
 rollout = home / "sessions" / "2026" / "12" / "10" / f"rollout-2026-12-10T10-00-00-{thread}.jsonl"
 rollout.parent.mkdir(parents=True, exist_ok=True)
 resets = int(os.environ.get("FAKE_CODEX_RESETS", "0"))
+resets_5h = int(os.environ.get("FAKE_CODEX_RESETS_5H", "0"))
 
-def reading(percent):
-    window = {"used_percent": percent, "window_minutes": 10080, "resets_at": resets}
+def reading(percent, five_hours=10.0):
+    week = {"used_percent": percent, "window_minutes": 10080, "resets_at": resets}
+    short = {"used_percent": five_hours, "window_minutes": 300, "resets_at": resets_5h}
     return json.dumps({"timestamp": "2026-12-10T10:00:00Z", "type": "event_msg",
                        "payload": {"type": "token_count", "info": None,
-                                   "rate_limits": {"limit_id": "codex", "primary": window, "secondary": None}}})
+                                   "rate_limits": {"limit_id": "codex", "primary": short, "secondary": week}}})
 
 with rollout.open("a") as f:
     f.write(reading(21.0) + "\n")
 time.sleep(float(os.environ.get("FAKE_CODEX_SECONDS", "0")))
 failures = {
     "limit": "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits",
+    "limit-5h": "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits",
     "signin": "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+    "refresh-network": "Failed to refresh token: error sending request for url (https://auth.openai.com/oauth/token)",
 }
 if mode in failures:
     with rollout.open("a") as f:
-        f.write(reading(100.0 if mode == "limit" else 21.0) + "\n")
+        f.write((reading(100.0) if mode == "limit" else reading(41.0, 100.0) if mode == "limit-5h" else reading(21.0)) + "\n")
     print(json.dumps({"type": "error", "message": failures[mode]}))
     print(json.dumps({"type": "turn.failed", "error": {"message": failures[mode]}}))
     sys.exit(1)
@@ -79,7 +83,7 @@ if mode == "crash":
     sys.exit(101)
 with rollout.open("a") as f:
     f.write(reading(23.5) + "\n")
-if "-s" in args and args[args.index("-s") + 1] == "read-only":
+if "--output-schema" not in args:
     answer = "ready"
     out.write_text(answer)
 else:
@@ -136,10 +140,11 @@ class SecondModelTest(unittest.TestCase):
         self.brief.parent.mkdir(parents=True)
         self.brief.write_text("Review batch b1: base abc, head def.\n")
         self.resets = int((datetime.now(timezone.utc) + timedelta(days=2)).timestamp())
+        self.resets_5h = int((datetime.now(timezone.utc) + timedelta(hours=3)).timestamp())
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", CODEX_HOME=str(self.home),
                         DELIVER_SECOND_MODEL_SWITCH=str(root / "switch.json"), DELIVER_SECOND_MODEL_DIR=str(root / "record"),
                         DELIVER_SLOT_DIR=str(root / "slots"), FAKE_CODEX_LOG=str(self.log),
-                        FAKE_CODEX_RESETS=str(self.resets))
+                        FAKE_CODEX_RESETS=str(self.resets), FAKE_CODEX_RESETS_5H=str(self.resets_5h))
         for name in ("DELIVER_CODEX", "DELIVER_PROFILE", "FAKE_CODEX_MODE", "FAKE_CODEX_SECONDS", "FAKE_CODEX_ANSWER"):
             self.env.pop(name, None)
 
@@ -158,13 +163,15 @@ class SecondModelTest(unittest.TestCase):
     def switch_on(self, **settings) -> None:
         (self.root / "switch.json").write_text(json.dumps({"on": True, "homes": [str(self.home)], **settings}))
 
-    def review(self, *extra: str, label: str = "correctness", wait: str = "30", env: dict | None = None,
-               worktree: str = "wt-correctness") -> subprocess.CompletedProcess:
+    def review(self, *extra: str, label: str = "correctness", wait: str = "30", env: dict | None = None) -> subprocess.CompletedProcess:
         return self.codex("review", "--agent-type", "deliver-correctness-reviewer", "--label", label, "--slug", "b1",
-                          "--brief", str(self.brief), "--runs", str(self.ws / ".deliver" / "b1" / "second-model"),
-                          "--agents-dir", str(self.ws / ".claude" / "agents"),
-                          "--worktree", str(self.repo), str(self.repo / ".worktrees" / worktree), self.head,
+                          "--brief", str(self.brief), "--runs", str(self.runs), "--agents-dir", str(self.ws / ".claude" / "agents"),
+                          "--worktree", str(self.repo), self.head, "--out", str(self.runs / f"{label}.md"),
                           "--wait", wait, *extra, env=env)
+
+    @property
+    def runs(self) -> Path:
+        return self.ws / ".deliver" / "b1" / "second-model"
 
     def exec_calls(self) -> list[dict]:
         return [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -208,6 +215,15 @@ class SecondModelTest(unittest.TestCase):
         self.assertEqual(self.codex("off").returncode, 0)
         self.assertIn("reviews now: Claude (off)", self.codex("status").stdout)
 
+    def test_warm_up_can_choose_the_model_before_the_switch_is_on(self):
+        warm = self.codex("warm-up", "--model", "gpt-6.2-sol")
+        self.assertEqual(warm.returncode, 0, warm.stdout + warm.stderr)
+        call = self.exec_calls()[0]
+        self.assertEqual(call["args"][call["args"].index("-m") + 1], "gpt-6.2-sol")
+        switch = json.loads((self.root / "switch.json").read_text())
+        self.assertEqual((switch["model"], switch["on"]), ("gpt-6.2-sol", False))
+        self.assertIn('model = "gpt-6.2-sol"', (self.home / "deliver-review.config.toml").read_text())
+
     def test_a_sign_in_failure_in_the_parallel_test_asks_for_a_sign_in_per_slot(self):
         self.assertEqual(self.codex("warm-up").returncode, 0)
         test = self.codex("parallel-test", "--repo", str(self.repo), "--range", "HEAD~1..HEAD",
@@ -231,9 +247,10 @@ class SecondModelTest(unittest.TestCase):
         self.assertIn("## Nit\n1. api/src/b.py:9: A misleading name (outside the batch). Fix: Rename it.", review.stdout)
         self.assertIn("## Should-fix\nnone", review.stdout)
         self.assertIn("| 1 | resolved in abc |", review.stdout)
+        self.assertEqual((self.runs / "correctness.md").read_text(), review.stdout, "--out saves the report codex.py printed")
         call = self.exec_calls()[0]
-        worktree = str(self.repo / ".worktrees" / "wt-correctness")
-        self.assertEqual(call["root"], worktree)
+        worktree = call["root"]
+        self.assertRegex(worktree, re.escape(str(self.runs)) + r"/correctness-[0-9a-f]{10}/worktree-1-api$")
         self.assertTrue(call["rootExists"], "the worktree exists while Codex runs")
         for flag in ("--json", "--output-schema", "-p", "deliver-review", "workspace-write", "gpt-6.2-astra"):
             self.assertIn(flag, call["args"])
@@ -270,24 +287,66 @@ class SecondModelTest(unittest.TestCase):
         until = datetime.strptime(self.record()["limit"]["until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         self.assertEqual(int(until.timestamp()), self.resets)
         self.assertIn("reviews now: Claude (Codex is at its usage limit until", self.codex("status").stdout)
-        self.assertFalse((self.repo / ".worktrees" / "wt-correctness").exists())
-        later = self.review(label="quality", worktree="wt-quality")
+        self.assertFalse((self.runs / "correctness.md").exists(), "a review Codex didn't do saves no report")
+        later = self.review(label="quality")
         self.assertEqual(later.returncode, 4)
         self.assertIn("SECOND MODEL UNAVAILABLE: Codex is at its usage limit until", later.stdout)
         self.assertEqual(len(self.exec_calls()), 1, "a recorded limit spends no second run")
+
+    def test_a_limit_on_the_five_hour_window_holds_only_until_that_window_resets(self):
+        self.switch_on()
+        review = self.review(env={"FAKE_CODEX_MODE": "limit-5h"})
+        self.assertEqual(review.returncode, 4)
+        until = datetime.strptime(self.record()["limit"]["until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        self.assertEqual(int(until.timestamp()), self.resets_5h)
+
+    def test_a_failed_run_is_tried_afresh_once_codex_can_review_again(self):
+        self.switch_on()
+        failed = self.review(env={"FAKE_CODEX_MODE": "crash"})
+        self.assertEqual(failed.returncode, 4)
+        again = self.review()
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(len(self.exec_calls()), 2)
+        self.assertEqual(len([p for p in self.runs.iterdir() if ".unavailable" in p.name]), 1)
+
+    def test_a_network_error_while_refreshing_the_token_is_no_expired_sign_in(self):
+        self.switch_on()
+        review = self.review(env={"FAKE_CODEX_MODE": "refresh-network"})
+        self.assertEqual(review.returncode, 4)
+        self.assertIn("the Codex run failed: Failed to refresh token", review.stdout)
+        self.assertNotIn(str(self.home), self.record().get("signIn") or {})
+        self.assertIn("reviews now: the second model", self.codex("status").stdout)
 
     def test_an_expired_sign_in_holds_until_the_user_signs_in_again(self):
         self.switch_on()
         review = self.review(env={"FAKE_CODEX_MODE": "signin"})
         self.assertEqual(review.returncode, 4)
-        self.assertIn("sign-in has expired", review.stdout)
-        self.assertIn("reviews now: Claude (Codex's sign-in expired at", self.codex("status").stdout)
+        self.assertIn("Codex's sign-in has expired", review.stdout)
+        status = self.codex("status").stdout
+        self.assertIn("reviews now: Claude (Codex's sign-in has expired (at", status)
+        self.assertIn("; sign-in expired at", status)
+        held = self.review(label="quality")
+        self.assertIn("SECOND MODEL UNAVAILABLE: Codex's sign-in has expired", held.stdout, "the same words as a failed run's")
         later = time.time() + 120
         os.utime(self.home / "auth.json", (later, later))
         self.assertIn("reviews now: the second model", self.codex("status").stdout)
-        fine = self.review(label="quality-retry", worktree="wt-retry")
+        fine = self.review(label="quality-retry")
         self.assertEqual(fine.returncode, 0, fine.stdout)
-        self.assertNotIn("signIn", self.record())
+        self.assertEqual(self.record()["signIn"], {})
+
+    def test_an_expired_sign_in_on_one_home_leaves_the_others_reviewing(self):
+        second = self.root / "codex-home-2"
+        second.mkdir()
+        (second / "auth.json").write_text("{}")
+        self.switch_on(homes=[str(self.home), str(second)])
+        (self.root / "record").mkdir(exist_ok=True)
+        auth = (self.home / "auth.json").stat().st_mtime
+        (self.root / "record" / "status.json").write_text(json.dumps(
+            {"signIn": {str(self.home): {"expiredAt": "2026-12-10T08:00:00Z", "authChangedAt": auth}}}))
+        self.assertIn("reviews now: the second model", self.codex("status").stdout)
+        review = self.review()
+        self.assertEqual(review.returncode, 0, review.stdout)
+        self.assertEqual(self.exec_calls()[0]["home"], str(second))
 
     def test_a_crash_falls_back_without_holding_later_reviews(self):
         self.switch_on()
@@ -307,9 +366,9 @@ class SecondModelTest(unittest.TestCase):
         slow = {"FAKE_CODEX_SECONDS": "60"}
         runs = self.ws / ".deliver" / "b1" / "second-model"
 
-        def kill_run():
-            run = next(p for p in runs.iterdir() if ".died-" not in p.name)
-            for name in ("supervisor.pid", "codex.pid"):
+        def kill_run(names=("supervisor.pid", "codex.pid")):
+            run = next(p for p in runs.iterdir() if p.is_dir() and ".died-" not in p.name)
+            for name in names:
                 deadline = time.time() + 10
                 while not (run / name).exists() and time.time() < deadline:
                     time.sleep(0.1)
@@ -320,23 +379,29 @@ class SecondModelTest(unittest.TestCase):
             time.sleep(0.3)
 
         self.assertEqual(self.review(wait="0.5", env=slow).returncode, 3)
-        kill_run()
+        kill_run(("supervisor.pid",))
+        orphan = self.exec_calls()[0]["pid"]
         again = self.review(wait="0.5", env=slow)
         self.assertEqual(again.returncode, 3, again.stdout)
         self.assertEqual(len([p for p in runs.iterdir() if ".died-1" in p.name]), 1)
+        time.sleep(0.3)
+        with self.assertRaises(ProcessLookupError, msg="the first attempt's Codex is stopped before the restart"):
+            os.kill(orphan, 0)
+        self.assertNotIn(".died-1", git("worktree", "list", cwd=self.repo), "its worktree is removed too")
         kill_run()
         last = self.review(wait="0.5", env=slow)
         self.assertEqual(last.returncode, 4, last.stdout)
         self.assertIn("died twice", last.stdout)
 
-    def test_an_existing_path_that_is_not_a_review_worktree_is_left_alone(self):
+    def test_a_worktree_a_claude_reviewer_works_in_is_never_codexs(self):
         self.switch_on()
-        taken = self.repo / ".worktrees" / "wt-correctness"
-        git("worktree", "add", "-q", "-b", "batch/b1", str(taken), cwd=self.repo)
+        claudes = self.repo / ".worktrees" / "wt-correctness"
+        git("worktree", "add", "-q", "--detach", str(claudes), self.head, cwd=self.repo)
         review = self.review()
-        self.assertEqual(review.returncode, 4)
-        self.assertIn("isn't a detached worktree", review.stdout)
-        self.assertTrue(taken.exists())
+        self.assertEqual(review.returncode, 0, review.stdout)
+        self.assertNotEqual(self.exec_calls()[0]["root"], str(claudes))
+        self.assertTrue(claudes.exists())
+        self.assertIn(str(claudes), git("worktree", "list", cwd=self.repo))
 
     # Rendering the workflow
 
@@ -381,7 +446,9 @@ class SecondModelTest(unittest.TestCase):
         self.switch_on()
         (self.home / "auth.json").unlink()
         result, script = self.render("deliver-correctness-reviewer")
-        self.assertIn("const SECOND = null", script)
+        second = json.loads(re.search(r"^const SECOND = (.*)$", script, re.MULTILINE).group(1))
+        self.assertEqual(second, {"agentTypes": ["deliver-correctness-reviewer"],
+                                  "unavailable": "no Codex home is signed in (`codex login status`)"})
         self.assertIn("second model: Claude reviews, because no Codex home is signed in", result.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
@@ -400,12 +467,12 @@ class SecondModelTest(unittest.TestCase):
             "console.log(JSON.stringify({result, calls}));\n")
         brief = str(self.brief)
         entries = [{"label": "correctness", "agentType": "deliver-correctness-reviewer", "briefFile": brief,
-                    "worktrees": [{"repo": str(self.repo), "path": "/w/c", "head": "abc"}]},
+                    "worktrees": [{"repo": str(self.repo), "head": "abc"}]},
                    {"label": "quality", "agentType": "deliver-quality-reviewer", "briefFile": brief,
-                    "worktrees": [{"repo": str(self.repo), "path": "/w/q", "head": "abc"}]}]
+                    "worktrees": [{"repo": str(self.repo), "head": "abc"}]}]
 
-        def run(replies: dict, at_cap: bool = False) -> dict:
-            out = subprocess.run(["node", str(harness), json.dumps(replies), json.dumps({"agents": entries, "atCap": at_cap})],
+        def run(replies: dict, at_cap: bool = False, agents: list | None = None, path: Path = harness) -> dict:
+            out = subprocess.run(["node", str(path), json.dumps(replies), json.dumps({"agents": agents or entries, "atCap": at_cap})],
                                  capture_output=True, text=True, timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
             return json.loads(out.stdout)
@@ -416,7 +483,8 @@ class SecondModelTest(unittest.TestCase):
         wrapper = both["calls"][0]
         self.assertEqual(wrapper["opts"]["model"], "claude-haiku-5-5")
         self.assertNotIn("agentType", wrapper["opts"])
-        self.assertIn("'--worktree' '" + str(self.repo) + "' '/w/c' 'abc'", wrapper["prompt"])
+        self.assertIn("'--worktree' '" + str(self.repo) + "' 'abc'", wrapper["prompt"])
+        self.assertIn("'--out' '" + str(self.runs.resolve() / "correctness.md") + "'", wrapper["prompt"])
         self.assertIn("'--agent-type' 'deliver-correctness-reviewer'", wrapper["prompt"])
 
         fallback = run({"correctness · gpt-6.2-astra": "SECOND MODEL UNAVAILABLE: Codex is at its usage limit",
@@ -434,6 +502,22 @@ class SecondModelTest(unittest.TestCase):
         self.assertEqual(capped["result"]["correctness · gpt-6.2-astra"], "SECOND MODEL UNAVAILABLE: the wrapper ended without a report")
         self.assertNotIn("correctness", capped["result"])
         self.assertEqual(len(capped["calls"]), 2)
+
+        bare = [{k: v for k, v in entries[0].items() if k != "worktrees"}]
+        missing = subprocess.run(["node", str(harness), "{}", json.dumps({"agents": bare})], capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("give it worktrees", missing.stderr)
+
+        (self.home / "auth.json").unlink()
+        _, unable = self.render("deliver-correctness-reviewer")
+        unable_harness = self.root / "unable.mjs"
+        unable_harness.write_text(harness.read_text().replace(body, re.sub(r"^export const meta = \{.*?\n\}\n", "", unable, flags=re.DOTALL)))
+        plain = [{"label": "correctness", "agentType": "deliver-correctness-reviewer", "brief": "Review b1."}]
+        held = run({"correctness": "# Correctness findings: b1 (Claude)"}, at_cap=True, agents=plain, path=unable_harness)
+        self.assertEqual(held["calls"], [], "at the cap, a review render gave to Claude waits")
+        self.assertTrue(held["result"]["correctness"].startswith("SECOND MODEL UNAVAILABLE: no Codex home is signed in"))
+        now = run({"correctness": "# Correctness findings: b1 (Claude)"}, agents=plain, path=unable_harness)
+        self.assertEqual(now["result"], {"correctness": "# Correctness findings: b1 (Claude)"})
 
 
 if __name__ == "__main__":

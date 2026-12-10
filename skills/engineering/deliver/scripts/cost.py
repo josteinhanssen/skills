@@ -231,11 +231,11 @@ def summary_header() -> str:
 def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], state_path: Path) -> str:
     batch = state.get("batch", {})
     slug = batch.get("slug", batch_slug)
-    moved = changed(effective(Path(".claude/agents"), Path(PROFILE), state_path, slug))
+    notes = changed(effective(Path(".claude/agents"), Path(PROFILE), state_path, slug))
     reviewed = batch.get("reviewedBy") or {}
     if isinstance(reviewed, dict) and reviewed:
         reviews = "reviews: " + ", ".join(f"{label} {model}" for label, model in reviewed.items())
-        moved = f"{moved}; {reviews}" if moved else reviews
+        notes = f"{notes}; {reviews}" if notes else reviews
     tickets = state.get("tickets", {})
     n = sum(1 for entry in tickets.values() if entry.get("phase") not in ("queued", "moved"))
     weighted_total = sum(weighted(t) for t in rows_totals.values())
@@ -267,7 +267,7 @@ def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], stat
     by_model = findings.cell(findings.batch_tally(state, slug))
 
     return (
-        f"| {date} | {slug}{f' ({moved})' if moved else ''} | {n} | {weighted_m:.2f} | "
+        f"| {date} | {slug}{f' ({notes})' if notes else ''} | {n} | {weighted_m:.2f} | "
         f"{weighted_per_ticket_m:.2f} | {opus_per_ticket_m:.2f} | {weekly_pct} | {follow_ups_per_ticket} | "
         f"{codex_pct} | {by_model} |"
     )

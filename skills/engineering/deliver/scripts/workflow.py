@@ -207,14 +207,11 @@ def default_layer(agents_dir: Path) -> dict[str, dict[str, str]]:
     The review wrapper's come from its template in the skill."""
     layer = {}
     for role in ROLES:
-        places = [codex.WRAPPER_PROMPT] if role == WRAPPER_ROLE else [
-            directory / f"deliver-{role}.md" for directory in (agents_dir, Path.home() / ".claude" / "agents")]
-        for path in places:
-            if path.is_file():
-                fields = frontmatter(path)
-                layer[role] = {f: checked(role, f, fields[f], str(path))
-                               for f in ("model", "effort") if fields.get(f) and fields[f] != "inherit"}
-                break
+        path = codex.WRAPPER_PROMPT if role == WRAPPER_ROLE else codex.agent_file(agents_dir, f"deliver-{role}")
+        if path:
+            fields = frontmatter(path)
+            layer[role] = {f: checked(role, f, fields[f], str(path))
+                           for f in ("model", "effort") if fields.get(f) and fields[f] != "inherit"}
     return layer
 
 
@@ -303,13 +300,16 @@ def second_model(args: argparse.Namespace, settings: dict[str, dict[str, tuple[s
         return None, ""
     ok, why = codex.availability()
     if not ok:
-        return None, "" if why == "off" else f"second model: Claude reviews, because {why}"
+        if why == "off":
+            return None, ""
+        return ({"agentTypes": reviewers, "unavailable": why},
+                f"second model: Claude reviews, because {why}; with args atCap, the review waits for the next working day")
     wrapper = {field: value for field, (value, _) in settings[WRAPPER_ROLE].items()}
     config = codex.render_config(reviewers, args.slug, Path(".deliver") / args.slug / "second-model", Path(args.agents_dir), wrapper)
     switch = codex.read_switch()
     return config, (f"second model: {', '.join(reviewers)} review on {switch['model']} at {switch['effort']} reasoning, "
                     f"through a wrapper on {describe(settings[WRAPPER_ROLE], 'model')} labelled `<label> · {switch['model']}`; "
-                    f"give each briefFile and worktrees in the Workflow args instead of brief. The Claude agent reviews in "
+                    f"give each briefFile and worktrees ([{{repo, head}}]) in the Workflow args instead of brief. The Claude agent reviews in "
                     f"its place when Codex can't, unless args has atCap")
 
 

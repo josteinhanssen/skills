@@ -3,13 +3,13 @@
 
 Usage:
   codex.py status
-  codex.py warm-up [--home <dir>]
-  codex.py parallel-test --repo <path> [--range <a>..<b>] [--runs <n>] [--home <dir>]
+  codex.py warm-up [--home <dir>] [--model <model>]
+  codex.py parallel-test --repo <path> [--range <a>..<b>] [--runs <n>] [--home <dir>] [--model <model>]
   codex.py on [--home <dir>]... [--model <model>] [--effort <effort>] [--network on|off] [--timeout <minutes>]
               [--without-parallel-test]
   codex.py off
   codex.py review --agent-type <reviewer agent> --label <label> --slug <slug> --brief <file> --runs <dir>
-                  --agents-dir <dir> --worktree <repo> <path> <head> [--worktree ...] [--wait <seconds>]
+                  --agents-dir <dir> --worktree <repo> <head> [--worktree ...] [--out <file>] [--wait <seconds>]
 
 **The switch** is machine-wide: `~/.config/deliver/second-model.json` (DELIVER_SECOND_MODEL_SWITCH
 sets another path), read by every session and workspace on the machine. Without the file it is off.
@@ -20,9 +20,9 @@ CLI is installed, every home is signed in and warmed up, and, with one home, the
 passed; `off` turns it off and keeps the settings.
 
 **Whether Codex can review now** (`availability`, which `workflow.py render` asks): the switch is on,
-`codex` is on PATH, a home is signed in (`codex login status` exits 0), no usage limit is recorded
-whose reset is still ahead, and no expired sign-in is recorded that the user hasn't signed in again
-since (its home's `auth.json` changed after it was recorded). `status` prints the answer and why, and the machine-wide
+`codex` is on PATH, no usage limit is recorded whose reset is still ahead, and a home is signed in
+(`codex login status` exits 0) with no expired sign-in recorded that the user hasn't signed in
+again since (its `auth.json` changed after it was recorded). `status` prints the answer and why, and the machine-wide
 record in `~/.cache/deliver/second-model/` (DELIVER_SECOND_MODEL_DIR): `status.json`, and
 `runs.jsonl` with one line per finished run.
 
@@ -34,33 +34,37 @@ one line, `SECOND MODEL UNAVAILABLE: <reason>`, when the switch is off, Codex is
 its sign-in has expired, or the run failed, timed out or died twice. A review that would start while
 Codex can't review (a recorded limit or expired sign-in) returns that line at once. A run is keyed by its label
 and a digest of its inputs under --runs, so a continuation wrapper with the same brief picks up the
-same run, finished or not, and a new brief starts a new one.
+same run, finished or not, and a new brief starts a new one. A run that ended without findings is
+started afresh by a later call once Codex can review again. --out also saves a finished review's
+report to that file, which the orchestrator copies instead of the wrapper's message.
 
 The run starts a supervisor in a session of its own, which outlives the wrapper. It takes a home
-(with several, the first no other review holds, waiting for one), makes each --worktree as a
-detached worktree of <repo> at <head> (a leftover detached worktree at that path is replaced; any
-other existing path fails the run), and runs
+(with several, the first signed-in one no other review holds, waiting for one), makes a detached
+worktree of each --worktree <repo> at <head> inside the run's directory, where no other review or
+agent works, and runs
 
   codex exec --json -o <run>/last-message.json --output-schema <schema> -m <model> -p deliver-review
              -s workspace-write -C <first worktree> --add-dir <each other worktree> --add-dir <slots dir> -
 
 with the prompt on stdin: `templates/second-model/codex-brief.md`, then the role agent's
-instructions from --agents-dir (`deliver-<role>.md` below its frontmatter, Profile section
-included), then the brief. `-p deliver-review` layers `<home>/deliver-review.config.toml`, which
+instructions (`deliver-<role>.md` below its frontmatter, Profile section included, from --agents-dir
+or else `~/.claude/agents`, as Claude Code finds it), then the brief. `-p deliver-review` layers `<home>/deliver-review.config.toml`, which
 the run writes: the reasoning effort, `approval_policy = "never"` and the sandbox's network access.
 A run past the time limit gets SIGTERM, and SIGKILL 30 seconds later. The supervisor then reads
 the events, renders `last-message.json` (JSON in `templates/second-model/findings.schema.json`)
 into the role's markdown under a `Reviewed by: <model>; ...` line, removes the worktrees, and
-records the outcome. A usage limit is recorded until the weekly window resets (from the session's
-rollout file, else for an hour), and an expired sign-in until the user signs in again. A failed
-sign-in while another review held the same home is also recorded as a parallel failure, which
+records the outcome. A usage limit is recorded until the window that ran out resets (from the
+session's rollout file, else for an hour), and an expired sign-in, per home, until the user signs in
+again. A run whose supervisor died is started once more, after its Codex process is stopped and its
+worktrees removed. A failed sign-in while another live review held the same home is also recorded as a parallel failure, which
 `status` turns into advice: give each review slot a sign-in of its own. Codex's weekly reading,
 before and after the run, comes from the `token_count` events of the run's rollout file
 (`<home>/sessions/**/rollout-*-<thread id>.jsonl`, the `codex` limit's 10080-minute window), since
 `--json` carries no rate limits.
 
 **`warm-up`** runs one short `codex exec` on a home, so its first-run setup happens before any two
-runs share it, and records it. **`parallel-test`** starts --runs reviews (default 3) of one commit
+runs share it, and records it. --model, here or on `parallel-test`, sets the switch's model first,
+since the model is part of what they test. **`parallel-test`** starts --runs reviews (default 3) of one commit
 range at once on one home, the way parallel reviews share a sign-in, and reports each run, and
 whether a token refresh happened while they ran. It exits 1 when any run fails; a failed sign-in
 means each review slot needs a sign-in of its own (`on --home <dir> --home <dir> ...`, one
@@ -84,6 +88,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).absolute().parent
+sys.path.insert(0, str(HERE))
+
+from slot import slot_dir  # noqa: E402  the slots' directory, which Codex may write in
 TEMPLATES = HERE.parent / "templates" / "second-model"
 SCHEMA = TEMPLATES / "findings.schema.json"
 BRIEF_PREAMBLE = TEMPLATES / "codex-brief.md"
@@ -100,10 +107,13 @@ REVIEWERS = {
 }
 DEFAULTS = {"on": False, "model": "gpt-6.2-astra", "effort": "high", "homes": [], "network": True,
             "timeoutMinutes": 120}
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Codex's reasoning efforts (`codex debug models`), which aren't Claude's: Codex has ultra too.
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 WEEK_MINUTES = 10080
 LIMIT = re.compile(r"hit your usage limit|usage_limit_reached", re.IGNORECASE)
-SIGN_IN = re.compile(r"refresh token|sign in again|log in again|401 Unauthorized|not logged in|login required", re.IGNORECASE)
+# Every expired, revoked or reused sign-in ends "Please log out and sign in again"; a bare "Failed to
+# refresh token: <error>" is a network error that the next run may not meet, so it isn't one.
+SIGN_IN = re.compile(r"sign in again|not logged in|login required", re.IGNORECASE)
 REUSED = re.compile(r"already used|refresh_token_reused", re.IGNORECASE)
 TEST_PROMPT = """Review the commits in {range} of the repository in your working directory, which is a
 detached worktree at {head}. Look for bugs the commits introduce. Read with `git log`, `git show`
@@ -142,12 +152,6 @@ def switch_path() -> Path:
 
 def record_dir() -> Path:
     directory = Path(os.environ.get("DELIVER_SECOND_MODEL_DIR") or Path.home() / ".cache" / "deliver" / "second-model")
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
-
-
-def slot_dir() -> Path:
-    directory = Path(os.environ.get("DELIVER_SLOT_DIR") or Path.home() / ".cache" / "deliver" / "slots")
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 
@@ -234,13 +238,16 @@ def auth_changed_at(home: str) -> datetime | None:
 
 
 def write_profile(home: str, switch: dict) -> None:
-    """`<home>/deliver-review.config.toml`, which `-p deliver-review` layers over the home's config.toml."""
+    """`<home>/deliver-review.config.toml`, which `-p deliver-review` layers over the home's config.toml.
+    Replaced whole, never written in place, since a review starting on the same home may be reading it."""
     text = (f'model = "{switch["model"]}"\nmodel_reasoning_effort = "{switch["effort"]}"\napproval_policy = "never"\n\n'
             f'[sandbox_workspace_write]\nnetwork_access = {"true" if switch["network"] else "false"}\n')
     path = Path(home) / f"{PROFILE_NAME}.config.toml"
     if not path.is_file() or path.read_text(encoding="utf-8") != text:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        temporary = path.with_name(f".{path.name}.{os.getpid()}")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
 
 
 def availability() -> tuple[bool, str]:
@@ -256,30 +263,52 @@ def availability() -> tuple[bool, str]:
     until = parse_stamp(limit.get("until"))
     if until and until > utcnow():
         return False, f"Codex is at its usage limit until {local(limit['until'])}"
-    expired = status.get("signIn") or {}
-    if expired and not signed_in_again(expired):
-        return False, (f"Codex's sign-in expired at {local(expired.get('expiredAt'))}; the user signs in again on the devbox "
-                       f"with `CODEX_HOME={expired.get('home')} codex login --device-auth`")
-    if not any(logged_in(binary, home) for home in switch["homes"]):
+    expired = expired_homes(status)
+    if switch["homes"] and all(home in expired for home in switch["homes"]):
+        first = expired[switch["homes"][0]]
+        return False, (f"Codex's sign-in has expired (at {local(first.get('expiredAt'))}); the user signs in again on the "
+                       f"devbox with `CODEX_HOME={switch['homes'][0]} codex login --device-auth`")
+    if not any(logged_in(binary, home) for home in switch["homes"] if home not in expired):
         return False, "no Codex home is signed in (`codex login status`)"
     return True, ""
 
 
-def signed_in_again(expired: dict) -> bool:
+def expired_homes(status: dict) -> dict[str, dict]:
+    """The homes whose sign-in a run found expired and the user hasn't signed in again since, with that record."""
+    return {home: record for home, record in (status.get("signIn") or {}).items()
+            if isinstance(record, dict) and not signed_in_again(home, record)}
+
+
+def signed_in_again(home: str, expired: dict) -> bool:
     """Whether the home's `auth.json` changed since the failed sign-in was recorded: a new sign-in rewrites it."""
-    changed = auth_changed_at(expired.get("home") or default_home())
+    changed = auth_changed_at(home)
     seen = expired.get("authChangedAt")
-    return bool(changed and (seen is None or changed.timestamp() > float(seen)))
+    return bool(changed and (seen is None or changed.timestamp() > float(seen) + 1))  # a new sign-in is a person, seconds later
 
 
 def render_config(agent_types: list[str], slug: str, runs: Path, agents_dir: Path, wrapper: dict) -> dict:
     """The SECOND literal `workflow.py render` writes into a review step's script."""
     switch = read_switch()
-    text = WRAPPER_PROMPT.read_text(encoding="utf-8")
-    body = text.split("\n---\n", 1)[1].strip() if text.startswith("---\n") else text.strip()
     return {"agentTypes": agent_types, "model": switch["model"], "command": str(HERE / "codex.py"), "slug": slug,
             "runs": str(runs.resolve()), "agentsDir": str(agents_dir.resolve()),
-            "wrapper": {"prompt": body, "settings": wrapper}}
+            "wrapper": {"prompt": body_of(WRAPPER_PROMPT), "settings": wrapper}}
+
+
+def body_of(path: Path) -> str:
+    """A markdown file's text below its frontmatter."""
+    text = path.read_text(encoding="utf-8")
+    if text.startswith("---\n"):
+        text = text.split("\n---\n", 1)[1]
+    return text.strip()
+
+
+def agent_file(agents_dir: Path, agent_type: str) -> Path | None:
+    """A role agent's file: in agents_dir, else in `~/.claude/agents`, the order Claude Code reads them in."""
+    for directory in (agents_dir, Path.home() / ".claude" / "agents"):
+        path = directory / f"{agent_type}.md"
+        if path.is_file():
+            return path
+    return None
 
 
 # Running one review
@@ -289,20 +318,34 @@ def digest(*parts: str) -> str:
 
 
 def alive(pid: int, marker: str) -> bool:
-    """Whether pid runs and, where /proc shows it, its command line names marker (a run directory)."""
+    """Whether pid runs and, where /proc shows it, its command line names marker (a run directory).
+
+    A zombie has an empty command line, and so, for a moment, has a process that is still in its
+    exec: Popen can return before the kernel has set the new program's arguments. So an empty one
+    is read again for up to a second, and counts as dead only for a zombie or a process that ends."""
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    cmdline = Path(f"/proc/{pid}/cmdline")
-    if cmdline.exists():
+    proc = Path(f"/proc/{pid}")
+    if not proc.exists():
+        return True
+    for _ in range(20):
         try:
-            return marker in cmdline.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-        except OSError:
+            state = (proc / "stat").read_text().rsplit(")", 1)[1].split()[0]
+            text = (proc / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except (OSError, IndexError):
             return False
-    return True
+        if state in ("Z", "X"):
+            return False
+        if text.strip():
+            return marker in text
+        time.sleep(0.05)
+    return False
 
 
 def supervisor_alive(run: Path) -> bool:
@@ -311,14 +354,6 @@ def supervisor_alive(run: Path) -> bool:
     except (FileNotFoundError, ValueError):
         return False
     return alive(pid, str(run))
-
-
-def role_instructions(agents_dir: Path, agent_type: str) -> str:
-    path = agents_dir / f"{agent_type}.md"
-    text = path.read_text(encoding="utf-8")
-    if text.startswith("---\n"):
-        text = text.split("\n---\n", 1)[1]
-    return text.strip()
 
 
 def start(run: Path, request: dict) -> None:
@@ -347,10 +382,26 @@ def ensure_running(run: Path, request: dict) -> dict | None:
             result = unavailable("the review died twice before it finished")
             write_json(run / "result.json", result)
             return result
-        run.rename(run.with_name(f"{run.name}.died-{attempts}"))
+        set_aside(run, earlier, f"died-{attempts}")
         request = {**request, "attempts": attempts + 1}
     start(run, request)
     return None
+
+
+def set_aside(run: Path, request: dict, suffix: str) -> None:
+    """Move a run that won't finish out of its key's way: stop its Codex process and remove its worktrees first."""
+    try:
+        pid = int((run / "codex.pid").read_text().strip())
+        if alive(pid, str(run)):
+            os.killpg(pid, signal.SIGKILL)
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        pass
+    for worktree in request.get("worktrees") or []:
+        remove_worktree(worktree)
+    n = 1
+    while run.with_name(f"{run.name}.{suffix}" + (f"-{n}" if n > 1 else "")).exists():
+        n += 1
+    run.rename(run.with_name(f"{run.name}.{suffix}" + (f"-{n}" if n > 1 else "")))
 
 
 def wait_for(run: Path, seconds: float) -> dict | None:
@@ -374,20 +425,29 @@ def cmd_review(args) -> int:
         sys.exit(f"{args.agent_type} isn't a reviewer the second model takes over ({', '.join(REVIEWERS)})")
     if not args.worktree:
         sys.exit("a review on the second model needs a --worktree per repository")
+    agents_dir = Path(args.agents_dir)
+    role = agent_file(agents_dir, args.agent_type)
+    if not role:
+        sys.exit(f"no role agent {args.agent_type}.md in {agents_dir} or ~/.claude/agents")
     brief = Path(args.brief).read_text(encoding="utf-8")
-    worktrees = [{"repo": str(Path(r).resolve()), "path": str(Path(p).absolute()), "head": h} for r, p, h in args.worktree]
-    key = digest(args.agent_type, args.label, brief, json.dumps(worktrees), switch["model"], switch["effort"])
-    run = Path(args.runs) / f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', args.label)}-{key}"
+    sources = [(str(Path(r).resolve()), h) for r, h in args.worktree]
+    key = digest(args.agent_type, args.label, brief, json.dumps(sources), switch["model"], switch["effort"])
+    run = (Path(args.runs) / f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', args.label)}-{key}").absolute()
+    worktrees = [{"repo": repo, "path": str(run / f"worktree-{n}-{Path(repo).name}"), "head": head}
+                 for n, (repo, head) in enumerate(sources, 1)]
     request = {
         "kind": "review", "agentType": args.agent_type, "label": args.label, "slug": args.slug,
-        "prompt": build_prompt(Path(args.agents_dir), args.agent_type, brief, worktrees, switch["network"]),
+        "prompt": build_prompt(role, brief, worktrees, switch["network"]),
         "worktrees": worktrees, "model": switch["model"], "effort": switch["effort"], "homes": switch["homes"],
         "network": switch["network"], "timeoutMinutes": switch["timeoutMinutes"], "attempts": 1,
-        "startedAt": stamp(utcnow()), "profile": os.environ.get("DELIVER_PROFILE") or find_profile(Path(args.agents_dir)),
+        "startedAt": stamp(utcnow()), "profile": os.environ.get("DELIVER_PROFILE") or find_profile(agents_dir),
     }
-    if not (run / "result.json").exists() and not supervisor_alive(run):
+    if not supervisor_alive(run):
+        earlier = read_json(run / "result.json")
         ok, why = availability()
-        if not ok:  # a recorded limit or expired sign-in: don't spend a run finding it again
+        if earlier and earlier.get("status") != "ok" and ok:
+            set_aside(run, read_json(run / "request.json") or {}, "unavailable")  # Codex can review again: try afresh
+        elif not earlier and not ok:  # a recorded limit or expired sign-in: don't spend a run finding it again
             print(f"{UNAVAILABLE}: {why}")
             return EXIT_UNAVAILABLE
     deadline = time.monotonic() + args.wait
@@ -402,6 +462,9 @@ def cmd_review(args) -> int:
         print(f"still running: {int((utcnow() - started).total_seconds() // 60)} min since it started "
               f"({run}). Run the same command again.")
         return EXIT_RUNNING
+    if result["status"] == "ok" and args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(result["report"].rstrip() + "\n", encoding="utf-8")
     print(result["report"])
     return 0 if result["status"] == "ok" else EXIT_UNAVAILABLE
 
@@ -412,22 +475,26 @@ def find_profile(agents_dir: Path) -> str | None:
     return str(candidate) if candidate.is_file() else None
 
 
-def build_prompt(agents_dir: Path, agent_type: str, brief: str, worktrees: list[dict], network: bool) -> str:
+def build_prompt(role: Path, brief: str, worktrees: list[dict], network: bool) -> str:
     places = "; ".join(f"`{w['path']}` for `{w['repo']}` at `{w['head']}`" for w in worktrees)
     preamble = (BRIEF_PREAMBLE.read_text(encoding="utf-8").replace("{worktrees}", places)
                 .replace("{network}", "on: you can reach databases and servers on this machine" if network else "off"))
-    return f"{preamble.strip()}\n\n# The role\n\n{role_instructions(agents_dir, agent_type)}\n\n# Your brief\n\n{brief.strip()}\n"
+    return f"{preamble.strip()}\n\n# The role\n\n{body_of(role)}\n\n# Your brief\n\n{brief.strip()}\n"
 
 
 # The supervisor
 
 def take_home(homes: list[str], log) -> tuple[str, object | None]:
-    """A home for this run. With one home every run shares it; with several, each run holds one."""
+    """A home for this run. With one home every run shares it; with several, each run holds one whose
+    sign-in hasn't expired."""
     if len(homes) == 1:
         return homes[0], None
     told = False
     while True:
-        for home in homes:
+        expired = expired_homes(read_status())
+        if all(home in expired for home in homes):
+            raise RuntimeError("the sign-in has expired on every Codex home")
+        for home in (h for h in homes if h not in expired):
             lock = open(record_dir() / f"home-{digest(home)}.lock", "w")
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -523,8 +590,9 @@ def parse_events(lines: list[str]) -> tuple[str | None, list[str], dict]:
     return thread, [e for e in errors if e], usage
 
 
-def weekly_readings(home: str, thread: str | None) -> list[dict]:
-    """Each `codex` limit reading of the weekly window in the run's rollout file: used percent and reset time."""
+def limit_readings(home: str, thread: str | None) -> list[list[dict]]:
+    """Each `codex` limit reading in the run's rollout file, oldest first: its windows, each with its length
+    in minutes, used percent and reset time. The first comes after the run's first model call."""
     if not thread:
         return []
     readings = []
@@ -538,40 +606,61 @@ def weekly_readings(home: str, thread: str | None) -> list[dict]:
             if not isinstance(payload, dict) or payload.get("type") != "token_count":
                 continue
             limits = payload.get("rate_limits") or {}
-            if limits.get("limit_id") not in (None, "codex"):
+            if not isinstance(limits, dict) or limits.get("limit_id") not in (None, "codex"):
                 continue
-            for window in (limits.get("primary"), limits.get("secondary")):
-                if isinstance(window, dict) and abs(float(window.get("window_minutes") or 0) - WEEK_MINUTES) <= WEEK_MINUTES * 0.05:
-                    resets = window.get("resets_at")
-                    readings.append({"usedPercent": float(window.get("used_percent") or 0),
-                                     "resetsAt": stamp(datetime.fromtimestamp(resets, timezone.utc)) if resets else None})
+            windows = [window_of(w) for w in (limits.get("primary"), limits.get("secondary")) if isinstance(w, dict)]
+            if windows:
+                readings.append(windows)
     return readings
+
+
+def window_of(window: dict) -> dict:
+    try:
+        resets = stamp(datetime.fromtimestamp(float(window["resets_at"]), timezone.utc))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        resets = None
+    try:
+        used, minutes = float(window.get("used_percent") or 0), float(window.get("window_minutes") or 0)
+    except (TypeError, ValueError):
+        used, minutes = 0.0, 0.0
+    return {"minutes": minutes, "usedPercent": used, "resetsAt": resets}
+
+
+def weekly(readings: list[list[dict]]) -> dict | None:
+    """Codex's weekly window over the run: used percent at its first and last reading, and when it resets."""
+    week = [w for windows in readings for w in windows if abs(w["minutes"] - WEEK_MINUTES) <= WEEK_MINUTES * 0.05]
+    return {"atStart": week[0]["usedPercent"], "atEnd": week[-1]["usedPercent"], "resetsAt": week[-1]["resetsAt"]} if week else None
+
+
+def limit_resets(readings: list[list[dict]]) -> str | None:
+    """When a usage limit lifts: the latest reset among the last reading's windows that ran out, else None."""
+    spent = [w["resetsAt"] for w in (readings[-1] if readings else []) if w["usedPercent"] >= 100 and w["resetsAt"]]
+    return max(spent) if spent else None
 
 
 def assess(run: Path, request: dict, home: str, code: int, timed_out: bool) -> dict:
     """The run's result: its rendered report when Codex finished, or why it couldn't review."""
     thread, errors, usage = read_events(run)
-    readings = weekly_readings(home, thread)
-    weekly = {"atStart": readings[0]["usedPercent"], "atEnd": readings[-1]["usedPercent"],
-              "resetsAt": readings[-1]["resetsAt"]} if readings else None
+    readings = limit_readings(home, thread)
+    week = weekly(readings)
     try:
         stderr_tail = (run / "stderr.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-20:]
     except FileNotFoundError:
         stderr_tail = []
     text = "\n".join(errors + stderr_tail)
-    base = {"thread": thread, "usage": usage, "weekly": weekly, "home": home, "exitCode": code}
+    base = {"thread": thread, "usage": usage, "weekly": week, "home": home, "exitCode": code}
     if timed_out:
         return {**base, **unavailable(f"the review ran past its {request['timeoutMinutes']}-minute limit and was stopped"),
                 "cause": "failed"}
     findings = read_json(run / "last-message.json")
     if code == 0 and findings is not None:
         try:
-            report = render_report(request, findings, reviewed_by(request, weekly))
+            report = render_report(request, findings, reviewed_by(request, week))
         except (KeyError, TypeError, AttributeError) as error:
             return {**base, **unavailable(f"Codex's answer didn't fit the findings schema: {error!r}"), "cause": "failed"}
         return {**base, "status": "ok", "reason": "", "report": report, "cause": "ok"}
     if LIMIT.search(text):
-        return {**base, **unavailable("Codex is at its usage limit"), "cause": "limit"}
+        return {**base, **unavailable("Codex is at its usage limit"), "cause": "limit", "resetsAt": limit_resets(readings)}
     if SIGN_IN.search(text):
         return {**base, **unavailable("Codex's sign-in has expired; the user signs in again on the devbox"),
                 "cause": "sign-in", "reused": bool(REUSED.search(text))}
@@ -647,23 +736,23 @@ def render_report(request: dict, data: dict, model_line: str) -> str:
 def record_outcome(run: Path, request: dict, result: dict) -> None:
     """Keep the machine-wide record: the limit, an expired sign-in, Codex's weekly reading, and the run's line."""
     now = utcnow()
-    others = [p for p in (record_dir() / "active").glob("*.json") if p.stem != run.name]
-    sharing = [p for p in others if (read_json(p) or {}).get("home") == result.get("home")]
+    home = result.get("home") or default_home()
+    sharing = [p for p in (record_dir() / "active").glob("*.json") if p.stem != run.name and live_on(p, home)]
 
     def change(status: dict) -> None:
         if result["cause"] == "ok":
             status.pop("limit", None)
-            status.pop("signIn", None)
+            (status.get("signIn") or {}).pop(home, None)
         elif result["cause"] == "limit":
-            resets = (result.get("weekly") or {}).get("resetsAt")
+            resets = result.get("resetsAt")
             until = resets if resets and parse_stamp(resets) > now else stamp(now + timedelta(hours=1))
             status["limit"] = {"until": until, "seenAt": stamp(now)}
         elif result["cause"] == "sign-in":
-            auth = auth_changed_at(result.get("home") or default_home())
-            status["signIn"] = {"expiredAt": stamp(now), "home": result.get("home"), "detail": result["reason"],
-                                "authChangedAt": auth.timestamp() if auth else None}
+            auth = auth_changed_at(home)
+            status.setdefault("signIn", {})[home] = {"expiredAt": stamp(now), "detail": result["reason"],
+                                                     "authChangedAt": auth.timestamp() if auth else None}
             if sharing or result.get("reused"):
-                status["parallelFailure"] = {"at": stamp(now), "home": result.get("home"),
+                status["parallelFailure"] = {"at": stamp(now), "home": home,
                                              "detail": "a sign-in failed while another review used the same home"}
         if result.get("weekly"):
             status["weekly"] = {"usedPercent": result["weekly"]["atEnd"], "resetsAt": result["weekly"]["resetsAt"],
@@ -676,6 +765,13 @@ def record_outcome(run: Path, request: dict, result: dict) -> None:
             "startedAt": request.get("startedAt")}
     with open(record_dir() / "runs.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+def live_on(active: Path, home: str) -> bool:
+    """Whether the review an `active/` record names still runs, on home; a dead supervisor's record doesn't count."""
+    record = read_json(active) or {}
+    pid = record.get("pid")
+    return record.get("home") == home and isinstance(pid, int) and pid > 0 and alive(pid, str(record.get("run") or "supervise"))
 
 
 def cmd_supervise(args) -> int:
@@ -694,7 +790,7 @@ def cmd_supervise(args) -> int:
                 raise RuntimeError("the Codex CLI isn't installed (no `codex` on PATH)")
             request["cliVersion"] = cli_version(binary)
             home, lease = take_home(request["homes"], log)
-            write_json(active, {"home": home, "startedAt": stamp(utcnow()), "pid": os.getpid()})
+            write_json(active, {"home": home, "startedAt": stamp(utcnow()), "pid": os.getpid(), "run": str(run)})
             write_profile(home, {"model": request["model"], "effort": request["effort"], "network": request["network"]})
             for worktree in request["worktrees"]:
                 make_worktree(worktree)
@@ -727,7 +823,9 @@ def cmd_status(args) -> int:
     for home in switch["homes"]:
         signed = logged_in(binary, home) if binary else False
         warm = (status.get("warmUp") or {}).get(home)
-        print(f"home {home}: {'signed in' if signed else 'not signed in'}; warm-up {local(warm) if warm else 'not run'}")
+        expired = expired_homes(status).get(home)
+        print(f"home {home}: {'signed in' if signed else 'not signed in'}; warm-up {local(warm) if warm else 'not run'}"
+              + (f"; sign-in expired at {local(expired.get('expiredAt'))}" if expired else ""))
     test = status.get("parallelTest")
     if test:
         print(f"parallel test {local(test.get('at'))}: {'passed' if test.get('passed') else 'failed'}, {test.get('runs')} runs "
@@ -772,6 +870,16 @@ def quick_run(binary: str, home: str, switch: dict, prompt: str, directory: Path
     return False, detail.strip()[:300]
 
 
+def with_model(args) -> dict:
+    """The switch, after --model, when given, has become its model."""
+    switch = read_switch()
+    if args.model and args.model != switch["model"]:
+        switch["model"] = args.model
+        write_switch(switch)
+        print(f"model {args.model} is the switch's model now")
+    return switch
+
+
 def cmd_warm_up(args) -> int:
     binary = codex_binary()
     if not binary:
@@ -781,7 +889,7 @@ def cmd_warm_up(args) -> int:
         sys.exit(f"{home} holds no sign-in. The user signs in on the devbox: CODEX_HOME={home} codex login --device-auth")
     directory = record_dir() / "warm-up"
     directory.mkdir(exist_ok=True)
-    passed, detail = quick_run(binary, home, read_switch(), "Reply with the single word: ready", directory)
+    passed, detail = quick_run(binary, home, with_model(args), "Reply with the single word: ready", directory)
     if not passed:
         print(f"warm-up on {home} failed: {detail}")
         return 1
@@ -794,7 +902,7 @@ def cmd_parallel_test(args) -> int:
     binary = codex_binary()
     if not binary:
         sys.exit("no `codex` on PATH: install the Codex CLI first")
-    switch = read_switch()
+    switch = with_model(args)
     home = args.home or switch["homes"][0]
     if not (read_status().get("warmUp") or {}).get(home):
         sys.exit(f"run `codex.py warm-up --home {home}` first: the first run on a home sets it up, and two shouldn't do that at once")
@@ -811,7 +919,7 @@ def cmd_parallel_test(args) -> int:
         request = {"kind": "test", "label": f"parallel test {n}", "slug": "parallel-test", "agentType": None,
                    "prompt": TEST_PROMPT.format(range=args.range, head=head),
                    "worktrees": [{"repo": repo, "path": str(batch / f"worktree-{n}"), "head": head}],
-                   "model": switch["model"], "effort": switch["effort"], "homes": [home], "network": False,
+                   "model": switch["model"], "effort": switch["effort"], "homes": [home], "network": switch["network"],
                    "timeoutMinutes": args.minutes, "attempts": 2, "startedAt": stamp(utcnow()), "profile": None}
         start(run, request)
         runs.append(run)
@@ -891,12 +999,14 @@ def main() -> None:
     sub.add_parser("status")
     p_warm = sub.add_parser("warm-up")
     p_warm.add_argument("--home")
+    p_warm.add_argument("--model", help="make this the switch's model first")
     p_test = sub.add_parser("parallel-test")
     p_test.add_argument("--repo", required=True)
     p_test.add_argument("--range", default="HEAD~3..HEAD")
     p_test.add_argument("--runs", type=int, default=3)
     p_test.add_argument("--home")
     p_test.add_argument("--minutes", type=int, default=30)
+    p_test.add_argument("--model", help="make this the switch's model first")
     p_on = sub.add_parser("on")
     p_on.add_argument("--home", action="append")
     p_on.add_argument("--model")
@@ -912,7 +1022,9 @@ def main() -> None:
     p_review.add_argument("--brief", required=True)
     p_review.add_argument("--runs", required=True)
     p_review.add_argument("--agents-dir", required=True)
-    p_review.add_argument("--worktree", nargs=3, action="append", metavar=("REPO", "PATH", "HEAD"))
+    p_review.add_argument("--worktree", nargs=2, action="append", metavar=("REPO", "HEAD"),
+                          help="a repository and the head to review in it; the run makes the worktree")
+    p_review.add_argument("--out", help="also save a finished review's report here")
     p_review.add_argument("--wait", type=float, default=540)
     p_supervise = sub.add_parser("supervise")
     p_supervise.add_argument("run")
