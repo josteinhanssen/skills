@@ -119,8 +119,12 @@ The orchestrator completing every ready batch pull request of its goal back to b
 _Avoid_: release train, merge window
 
 **Daily pace**:
-The share of the weekly usage limit a goal may spend per working day. It sets each day's cap; at the cap, running work finishes, nothing new starts, and the goal waits for the next working day.
+The share of the weekly usage limit a goal may spend per working day. It sets each day's cap; at the cap, running work finishes, nothing new starts except reviews by the second model, and the goal waits for the next working day.
 _Avoid_: weekly cap (a run's), budget
+
+**Mac-bound tool**:
+A tool that a session on the devbox can call only while the desktop app on the user's Mac answers: the connectors the app passes in, the app's own tools and the browser tools. Slack, Linear and the usage reading are never Mac-bound for a goal session. A goal session never waits on a Mac-bound tool: work that needs one while the user is away becomes an open question.
+_Avoid_: Mac connector, host tool
 
 **Promotion**:
 A pull request that moves the integration branch onto a later environment's branch, such as `main` onto `test`. In a goal session the orchestrator prepares it and makes it an open question; it never promotes on its own.
@@ -163,6 +167,14 @@ _Avoid_: gate, PR review
 **Finding**:
 An in-scope defect the final review has verified, with a severity; the fixer fixes it whether or not the batch wrote that code. An out-of-scope defect is a follow-up, not a finding.
 _Avoid_: flag, issue
+
+**Second model**:
+The model that reviews: a model family other than Claude's, reached through the user's own subscription to it. Claude writes and fixes; the second model does the final review, the confirm pass, the stand-in's reviews and the reviews the user asks for. When the second model can't review (its limit is reached, its sign-in has expired, or there is no subscription yet), Claude reviews in its place.
+_Avoid_: outside model, cross-model review, Codex (the tool, not the role)
+
+**Spot check**:
+A review by Claude of a batch the second model has already reviewed, run when the user asks for one, to compare what each model finds. It reports to the user and changes nothing on the batch.
+_Avoid_: shadow review, second opinion
 
 ## Roles
 
