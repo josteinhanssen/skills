@@ -17,7 +17,7 @@ export const meta = {
 // saves the report to SECOND.runs/<label>.md, and returns it. The wrapper is no installed agent
 // type: its instructions, model and effort come from the skill's
 // templates/second-model/review-wrapper.md, rendered in, so a session that started before the
-// switch went on can run it. When the report starts with UNAVAILABLE, or the wrapper ends without
+// switch went on can run it. When the report is an UNAVAILABLE line, or the wrapper ends without
 // one, the Claude agent of that type reviews in its place under the plain label, with the same
 // brief. The result then holds both labels. SECOND.unavailable, set when render found Codex unable
 // to review, sends those agents straight to Claude. Either way, args.atCap holds the Claude review
@@ -58,8 +58,13 @@ async function secondModel(a) {
   } catch (error) {
     report = `${UNAVAILABLE}: the wrapper agent failed: ${error && error.message ? error.message : error}`
   }
-  if (report && !report.trimStart().startsWith(UNAVAILABLE)) return [[label, report]]
-  const why = report ? report.trim().split('\n')[0] : `${UNAVAILABLE}: the wrapper ended without a report`
+  // Every report codex.py renders has a `Reviewed by:` line, and its UNAVAILABLE line comes alone. So
+  // without that line, a line starting UNAVAILABLE means Codex didn't review, even when the wrapper adds
+  // words around it; with it, the line is Codex quoting the code it reviewed.
+  const lines = report ? report.split('\n').map(line => line.trim()) : []
+  const unavailable = !lines.some(line => line.startsWith('Reviewed by: ')) && lines.find(line => line.startsWith(UNAVAILABLE))
+  if (report && !unavailable) return [[label, report]]
+  const why = unavailable || `${UNAVAILABLE}: the wrapper ended without a report`
   return [[label, why], ...(await inPlace(a, why))]
 }
 

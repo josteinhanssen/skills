@@ -576,6 +576,17 @@ class SecondModelTest(unittest.TestCase):
         self.assertEqual(claude["opts"]["model"], "claude-opus-5-5")
         self.assertEqual(claude["prompt"], f"Your brief is in {brief}. Read that file first: it is your whole brief.")
 
+        prefaced = run({"correctness · gpt-6.2-astra": "Exit 4. Output below, exactly as printed:\n\nSECOND MODEL UNAVAILABLE: Codex is at its usage limit",
+                        "quality · gpt-6.2-astra": "Exit 0. Output below:\n\n# Quality findings: b1", "correctness": "# Correctness findings: b1 (Claude)"})
+        self.assertEqual(prefaced["result"]["correctness · gpt-6.2-astra"], "SECOND MODEL UNAVAILABLE: Codex is at its usage limit")
+        self.assertEqual(prefaced["result"]["correctness"], "# Correctness findings: b1 (Claude)", "a wrapped UNAVAILABLE line still falls back")
+        self.assertNotIn("quality", prefaced["result"], "a findings report with a preface is still Codex's")
+        quoting = ("# Correctness findings: b1\n\nReviewed by: gpt-6.2-astra; Codex CLI 0.175.0\n\n## Blocking\nnone\n\n"
+                   "## Verified\nThe script printed:\nSECOND MODEL UNAVAILABLE: the switch is off")
+        kept = run({"correctness · gpt-6.2-astra": quoting, "quality · gpt-6.2-astra": "# Quality findings: b1"})
+        self.assertEqual(kept["result"]["correctness · gpt-6.2-astra"], quoting, "a report quoting the line is still Codex's")
+        self.assertNotIn("correctness", kept["result"])
+
         capped = run({"correctness · gpt-6.2-astra": None, "quality · gpt-6.2-astra": "# Quality findings: b1"}, at_cap=True)
         self.assertEqual(capped["result"]["correctness · gpt-6.2-astra"], "SECOND MODEL UNAVAILABLE: the wrapper ended without a report")
         self.assertNotIn("correctness", capped["result"])
