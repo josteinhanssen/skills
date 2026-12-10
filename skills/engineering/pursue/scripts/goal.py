@@ -16,7 +16,7 @@ Usage (run from the workspace root the delivery profile names; a batch root belo
   goal.py question add --title <text> --kind decision|action --blocks <id,...> --file <markdown file>
   goal.py question answer <Qn> --answer <the user's words>
   goal.py question next | list
-  goal.py cap --weekly <percent> --resets <ISO time> [--now <ISO time>]
+  goal.py cap [--weekly <percent> --resets <ISO time>] [--now <ISO time>]
   goal.py wait --until <ISO time> --reason <text> [--cap] | wait --clear
   goal.py round [--now <ISO time>]
   goal.py round done --batches <slug,...> --prs <text,...>
@@ -48,7 +48,10 @@ the current directory, so the root links the workspace's `.claude` and `docs` an
 
 `cap` turns the daily pace into today's cap: the pace times the working days from the start of the
 usage week (its reset time minus seven days) through today. Exit 3 at or over the cap, with the
-start of the next working day to wait for.
+start of the next working day to wait for. Without --weekly and --resets it reads them with deliver's
+`usage.py`, from this machine's own `claude` (`PURSUE_USAGE` names another script), and records the
+reading's own time. A reading up to two hours old stands in when `claude` gives none, and the output
+says so. With no reading at all, exit 4: start no new ticket, wait 30 minutes, and ask the user.
 
 `wait` records that the goal waits for a time. With `--cap` (the daily cap) only new tickets wait:
 batches already started go on through review and delivery, and the heartbeat and the Stop hook keep
@@ -640,22 +643,59 @@ def today_cap(goal: dict, resets: datetime, now: datetime) -> tuple[float, int, 
     return min(100.0, per_day * count), count, next_start
 
 
+def read_usage() -> dict:
+    """deliver's `usage.py --json`: the weekly reading from this machine's own `claude`, or {"error": ...}."""
+    script = Path(os.environ.get("PURSUE_USAGE") or DELIVER_SCRIPTS / "usage.py")
+    try:
+        done = subprocess.run([sys.executable, str(script), "--json"], capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"error": f"{script} couldn't run ({error})"}
+    try:
+        reading = json.loads(done.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        reading = {}
+    if done.returncode != 0 or not isinstance(reading, dict) or "weekly" not in reading:
+        tail = (done.stderr or "").strip().splitlines()
+        return {"error": reading.get("error") if isinstance(reading, dict) and reading.get("error")
+                else f"{script.name} exited {done.returncode}" + (f": {tail[-1]}" if tail else "")}
+    return reading
+
+
 def cmd_cap(args) -> None:
     slug = pick(args.slug)
     now = parse_time(args.now) if args.now else local_now()
     goal = load(slug)
-    cap, count, next_start = today_cap(goal, parse_time(args.resets), now)
+    if (args.weekly is None) != (args.resets is None):
+        sys.exit("give both --weekly and --resets, or neither to read usage from this machine's claude")
+    weekly, resets, read_at, note = args.weekly, args.resets, stamp(now), ""
+    if weekly is None:
+        reading = read_usage()
+        if "error" in reading and "weekly" not in reading:
+            retry = now + timedelta(minutes=30)
+            wait = active_wait(goal, now)
+            log_event(slug, "No usage reading")
+            if wait and wait.get("cap") and parse_time(wait["until"]) >= retry:
+                todo = f"Start no new ticket, and keep the wait until {stamp(parse_time(wait['until']))} ({wait['reason']})"
+            else:
+                todo = f"Start no new ticket: run `goal.py wait --cap --until {stamp(retry)} --reason 'no usage reading'`"
+            print(f"{reading['error']}. {todo}. Unless an open question already asks it, raise one (kind action, "
+                  f"`--blocks ''`) for the user to check this machine's `claude` login.")
+            sys.exit(4)
+        weekly, resets, read_at = float(reading["weekly"]), reading["resetsAt"], stamp(parse_time(reading["readAt"]))
+        if reading.get("stale"):
+            note = f" (a reading from {reading.get('ageMinutes', '?')} min ago: {reading.get('error')})"
+    cap, count, next_start = today_cap(goal, parse_time(resets), now)
 
     def record(g):
         g.setdefault("pace", dict(DEFAULTS["pace"])).update(
-            {"lastReading": args.weekly, "readAt": stamp(now), "todayCap": cap, "resetsAt": args.resets})
+            {"lastReading": weekly, "readAt": read_at, "todayCap": cap, "resetsAt": resets})
     write(slug, record)
     per_day = setting(goal, "pace").get("percentPerDay", 20)
-    if args.weekly >= cap:
-        print(f"at the cap: {args.weekly:g}% used, today's cap {cap:g}% ({count} working days x {per_day:g}%). Start no new "
-              f"ticket; run `goal.py wait --cap --until {stamp(next_start)} --reason 'daily cap'`.")
+    if weekly >= cap:
+        print(f"at the cap: {weekly:g}% used{note}, today's cap {cap:g}% ({count} working days x {per_day:g}%). Start no "
+              f"new ticket; run `goal.py wait --cap --until {stamp(next_start)} --reason 'daily cap'`.")
         sys.exit(3)
-    print(f"{args.weekly:g}% used, today's cap {cap:g}% ({count} working days x {per_day:g}%): {cap - args.weekly:g}% left today")
+    print(f"{weekly:g}% used{note}, today's cap {cap:g}% ({count} working days x {per_day:g}%): {cap - weekly:g}% left today")
 
 
 def cmd_wait(args) -> None:
@@ -865,14 +905,15 @@ def heartbeat_lines(goal: dict, now: datetime) -> tuple[list[str], bool]:
     wait = active_wait(goal, now)
     if wait:
         if wait.get("cap") and flying:
-            todo.append(LIVENESS.format(batches=", ".join(flying)) + "; start no new ticket (daily cap)")
+            todo.append(LIVENESS.format(batches=", ".join(flying)) + f"; start no new ticket ({wait['reason']})")
         if due:
             todo.append(f"merge round {why}")
         if todo:
             return todo, True
         return [f"waiting until {stamp(parse_time(wait['until']))}: {wait['reason']}"], False
     if goal.get("wait"):
-        todo.append(f"the wait ({goal['wait']['reason']}) is over: read usage, `goal.py cap`, `goal.py wait --clear`, carry on")
+        todo.append(f"the wait ({goal['wait']['reason']}) is over: `goal.py wait --clear`, then `goal.py cap` and act on "
+                    f"its exit (reference/goal.md, Usage), carry on")
     if beat.get("kind") != "recurring" or not beat.get("createdAt") or now - parse_time(beat["createdAt"]) > timedelta(days=HEARTBEAT_MAX_DAYS):
         todo.append("recreate the recurring heartbeat (reference/goal.md, step 1.7): CronDelete any old job, CronCreate, "
                     "`goal.py set heartbeat.kind=recurring heartbeat.cronId=<id> heartbeat.createdAt=<now>`")
@@ -933,7 +974,7 @@ def stop_decision(hook: dict) -> str | None:
     if wait:
         flying = in_flight(goal)
         if wait.get("cap") and flying and not running:
-            return (f"Goal {slug} waits for the daily cap, which stops only new tickets: batches {', '.join(flying)} are in "
+            return (f"Goal {slug} waits ({wait['reason']}), which stops only new tickets: batches {', '.join(flying)} are in "
                     f"flight and nothing of them is running. Carry them on through review and delivery (reference/goal.md, "
                     f"Usage), or end your turn again if they are waiting for something that will notify you.")
         return None
@@ -1206,8 +1247,8 @@ def main() -> None:
     p.set_defaults(func=cmd_question)
 
     p = sub.add_parser("cap")
-    p.add_argument("--weekly", type=float, required=True)
-    p.add_argument("--resets", required=True)
+    p.add_argument("--weekly", type=float)
+    p.add_argument("--resets")
     p.add_argument("--now")
     p.set_defaults(func=cmd_cap)
     p = sub.add_parser("wait")

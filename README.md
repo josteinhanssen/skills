@@ -116,7 +116,7 @@ So the grilling is the plan. The decisions a spec used to make, the implementer 
 
 ### The flow
 
-1. **Budget.** The orchestrator reads plan usage, proposes a weekly cap, and the user agrees once.
+1. **Budget.** The orchestrator reads plan usage from the machine's own `claude` (`scripts/usage.py`), so a run on the devbox can read it while the user's Mac sleeps. It proposes a weekly cap, and the user agrees once.
 2. **Intake.** Every ticket gets checked against the bar (behavioural acceptance criteria, blocking edges, one repository, risk tags, out of scope, an ADR link, about 400 production lines) and fixed in the tracker. Tickets group into batches of up to 6 tickets or about 2,500 production lines. A carry list starts with what the batch must act on that no diff will show.
 3. **Per ticket.** A fresh implementer builds from the batch head, answers the risk checks for its tags plus inputs, existing paths and reuse, and commits with `Decisions:`, `Risk checks:` and `In passing:`, the in-scope defects it fixed on the way (about 200 production lines per ticket at most). `merge-ticket.sh` merges the ticket into the batch branch and prints its actual size. What it found and didn't fix goes on the carry list, with a full draft for in-scope work too big to fix.
 4. **Final review.** The integration branch is merged in and the full tests run, database-backed ones included. A correctness reviewer and a quality reviewer read the whole batch in parallel, starting from the risk checks and the carry list. Every in-scope defect is a finding, whoever wrote the code. In-scope work too big for the fix round becomes an added ticket for a later batch of the same run; only out-of-scope work and what needs a person become follow-ups.

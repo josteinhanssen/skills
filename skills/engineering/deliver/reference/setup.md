@@ -44,6 +44,8 @@ Read `~/.claude/settings.json` and the workspace's `.claude/settings.local.json`
 - `autoCompactWindow: 500000` in the workspace's `.claude/settings.local.json`, so a final reviewer reads a full batch without compacting (ADR 0004). A workflow agent ignores its frontmatter, so the workspace is the narrowest place this works, and the orchestrator gets the same window. Leave the user setting as it is: it still caps every other workspace. Merge the key into the file and keep everything else in it. A session started before the file existed may not load it, so the next `/deliver` starts in a new session;
 - `autoContinueAtUsageLimit: true` in the user settings, so a batch waits out a 5-hour limit and continues on its own.
 
+Then run `scripts/usage.py --max-age 0`. It reads plan usage from this machine's own `claude`, and should print a reading. Exit 4 means that `claude` isn't signed in: the user runs `claude` in a terminal on the machine and signs in there. Without a reading, a run's budget is a ticket count.
+
 ## 6. The state directory
 
 Create `.deliver/` at the workspace root. If the workspace root is a git repository, add `.deliver/` to `.git/info/exclude`; it is never committed. A deliver-v1 workspace already has one: leave its directories (plans, specs, rulings, grants, locks, briefs, batches, reports) as they are. Its `state.json` is archived by the first `state.py init`.

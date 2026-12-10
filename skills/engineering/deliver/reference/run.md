@@ -58,7 +58,7 @@ A new batch starts only when no batch is open. To start one while an older one i
 
 ## 1. Budget
 
-Read plan usage: in the desktop app, the session-management `get_usage` tool; elsewhere there is no reading, and the budget is a ticket count. Tell the user, in one message:
+Read plan usage with `scripts/usage.py`, which asks this machine's own `claude`, so it reads the same in a terminal as in the desktop app, and while the user's Mac sleeps. Don't use the desktop app's `get_usage` tool: it answers only while the app on the Mac does. When `usage.py` has no reading (exit 4), the budget is a ticket count. Tell the user, in one message:
 
 - the tickets and how they will batch (step 2),
 - the weekly percentage used now,
@@ -66,7 +66,7 @@ Read plan usage: in the desktop app, the session-management `get_usage` tool; el
 - a proposed cap: the weekly reading at which no new ticket starts, written next to the current one ("now 91%, cap 97%"),
 - what each role runs on: the output of `scripts/workflow.py settings`, with the command line's `--model` and `--effort` changes marked as this run's. The user can change any of them in the same answer.
 
-This is the one question every run asks. The cap stops new tickets only. Once tickets are merged into the batch branch, the final review, the fix round and delivery run to the end, because stopping there leaves reviewed code undelivered; propose a cap that leaves room for them. When the answer can't be a reading (at or below the current one, or past 100), record your proposed cap and say so. Keep the readings, any consent the profile asks for in the answer (for example `mergeConsent=yes`) and this run's model and effort changes for step 3, which records them once `init` has made the new batch; `state.json` still holds the previous batch until then. Pick the first batch's slug now, and write the answer, and any other standing instruction the user gives for this run, to `.deliver/<slug>/notes.md` in the user's words, for a resumed or compacted session. Add one line there each time a step completes. Point at profile lines by name and never copy them: the profile can change during a run, and a copy goes stale. After every ticket, read usage again and record `weeklyAtEnd` on the ticket. At or above the cap, let the running tickets finish, start no new one, and take the tickets merged so far through steps 5 to 7. The rest stay queued for a later run. The batch's own end reading is taken once, at green CI (step 7.2).
+This is the one question every run asks. The cap stops new tickets only. Once tickets are merged into the batch branch, the final review, the fix round and delivery run to the end, because stopping there leaves reviewed code undelivered; propose a cap that leaves room for them. When the answer can't be a reading (at or below the current one, or past 100), record your proposed cap and say so. Keep the readings, any consent the profile asks for in the answer (for example `mergeConsent=yes`) and this run's model and effort changes for step 3, which records them once `init` has made the new batch; `state.json` still holds the previous batch until then. Pick the first batch's slug now, and write the answer, and any other standing instruction the user gives for this run, to `.deliver/<slug>/notes.md` in the user's words, for a resumed or compacted session. Add one line there each time a step completes. Point at profile lines by name and never copy them: the profile can change during a run, and a copy goes stale. After every ticket, read usage again and record `weeklyAtEnd` on the ticket. At or above the cap, let the running tickets finish, start no new one, and take the tickets merged so far through steps 5 to 7. The rest stay queued for a later run. A reading up to two hours old stands in when `claude` gives no new one. When the budget is a reading and `usage.py` exits 4 mid-run, treat it as reaching the cap: running tickets finish, merged ones go on through steps 5 to 7, and no new one starts. At step 7.2 with no reading, leave `weeklyAtEnd` unset. The batch's own end reading is taken once, at green CI (step 7.2).
 
 The 5-hour window needs no handling: with `autoContinueAtUsageLimit` on (setup checks it), Claude Code waits for the reset and continues.
 
@@ -148,7 +148,7 @@ Start a ticket when everything it is blocked by is merged into the batch branch.
 **Liveness.** A workflow notifies you when it returns, with `null` for an agent that ended without a report. Then, or past the profile's silence threshold, run `scripts/workflow.py agents <run id>`:
 
 - Running, with no transcript write within the threshold: first run `scripts/slot.py status`. A command from the agent's worktree that holds or waits for a slot means the agent is working. Otherwise the agent hung, or its session stopped or restarted (a restarted session keeps its id, and its old workflows never end). Stop the workflow with TaskStop and the task id from its launch, if this session still has it, and treat the agent as failed. A continuation never shares a worktree with a live agent.
-- Failed on the usage limit (its error names a 429, a usage limit or a session limit, or `get_usage` shows the 5-hour window at its limit): an agent doesn't wait for the reset as this session does. Launch its continuation once the limit has reset; that continuation doesn't count.
+- Failed on the usage limit (its error names a 429, a usage limit or a session limit, or `scripts/usage.py --max-age 0` names a window at its limit): an agent doesn't wait for the reset as this session does. Launch its continuation once the limit has reset; that continuation doesn't count.
 - Failed because its agent type wasn't found: the role agent isn't registered in this session. Launch nothing. It is a stop (step 8): the user starts `/deliver` in a new session, which resumes from state.
 - Killed, when you didn't stop it: the user stopped it from the background tasks. Ask what they want before launching anything.
 - Any other failure: one continuation to finish the work. For a ticket, record `ticket <id> set continuations=<n>`, so a resumed session knows it is spent. A second failure is a stop.
@@ -225,7 +225,7 @@ Stop and ask the user only for:
 - a vote or PR completion the permission check refuses (step 7.3);
 - role agents that are missing or differ from the installed skill's templates (step 0);
 - a batch another session owns (step 0) or is closing (step 7.6);
-- the weekly cap from step 1.
+- the weekly cap from step 1, which a run with no usage reading also counts as reached.
 
 Everything else you decide, record in the tracker or the PR description, and continue. When you stop, say what is decided, what the options are, and your recommendation, in one message.
 
