@@ -406,20 +406,18 @@ class SecondModelTest(unittest.TestCase):
 
     # A review from a role file (the code-review skill's axes)
 
-    def axis_review(self, *place: str, out: Path | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
+    def axis_review(self, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
         role = self.root / "axes" / "spec.md"
         role.parent.mkdir(exist_ok=True)
         role.write_text("---\nname: spec\n---\nYou review one change on the **Spec** axis.\n")
-        extra = ("--out", str(out)) if out else ()
         return self.codex("review", "--role-file", str(role), "--heading", "## Spec", "--label", "spec", "--slug", "api",
-                          "--brief", str(self.brief), "--runs", str(self.root / "review" / "runs"), *place, *extra,
+                          "--brief", str(self.brief), "--runs", str(self.root / "review" / "runs"), *extra,
                           "--wait", "30", env=env)
 
-    def test_a_role_file_review_reads_the_checkout_read_only_and_saves_its_report(self):
+    def test_a_role_file_review_reads_a_worktree_read_only_and_saves_its_report(self):
         self.switch_on()
-        (self.repo / "wip.txt").write_text("uncommitted\n")
         out = self.root / "review" / "spec-codex.md"
-        review = self.axis_review("--cwd", str(self.repo), out=out)
+        review = self.axis_review("--worktree", str(self.repo), self.head, "--out", str(out))
         self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
         lines = review.stdout.splitlines()
         self.assertEqual(lines[0], "## Spec")
@@ -432,52 +430,46 @@ class SecondModelTest(unittest.TestCase):
         self.assertTrue(review.stdout.rstrip().endswith("### Verified\nRead the whole diff."))
         self.assertEqual(out.read_text(), review.stdout)
         call = self.exec_calls()[0]
-        self.assertEqual(call["root"], str(self.repo))
+        self.assertRegex(call["root"], re.escape(str(self.root / "review" / "runs")) + r"/spec-[0-9a-f]{10}/worktree-1-api$")
+        self.assertTrue(call["rootExists"])
         self.assertEqual(call["args"][call["args"].index("-s") + 1], "read-only")
         self.assertNotIn("--add-dir", call["args"])
         self.assertEqual(call["optionalLocks"], "0")
         self.assertIsNone(call["profile"])
-        self.assertIn(f"**You read the user's checkout, `{self.repo}`, as it stands", call["prompt"])
-        self.assertIn("# The role\n\nYou review one change on the **Spec** axis.\n\n# Your brief", call["prompt"])
-        self.assertNotIn("name: spec", call["prompt"])
-        self.assertNotIn("{place}", call["prompt"])
-        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "?? wip.txt", "the checkout is left as it was")
-        self.assertEqual(git("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 1)
-
-    def test_a_role_file_review_of_a_pull_request_reads_a_worktree_of_its_own(self):
-        self.switch_on()
-        review = self.axis_review("--worktree", str(self.repo), self.head)
-        self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
-        call = self.exec_calls()[0]
-        self.assertRegex(call["root"], re.escape(str(self.root / "review" / "runs")) + r"/spec-[0-9a-f]{10}/worktree-1-api$")
-        self.assertTrue(call["rootExists"])
-        self.assertEqual(call["args"][call["args"].index("-s") + 1], "read-only")
         self.assertIn(f"**You read a worktree the script made: `{call['root']}` for `{self.repo}` at `{self.head}`.**",
                       call["prompt"])
+        self.assertIn("# The role\n\nYou review one change on the **Spec** axis.\n\n# Your brief", call["prompt"])
+        self.assertNotIn("name: spec", call["prompt"])
         self.assertFalse(Path(call["root"]).exists())
+        self.assertEqual(git("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 1)
 
     def test_a_role_file_review_codex_cannot_do_saves_nothing(self):
         self.switch_on()
         out = self.root / "review" / "spec-codex.md"
-        review = self.axis_review("--cwd", str(self.repo), out=out, env={"FAKE_CODEX_MODE": "limit"})
+        review = self.axis_review("--worktree", str(self.repo), self.head, "--out", str(out), env={"FAKE_CODEX_MODE": "limit"})
         self.assertEqual(review.returncode, 4)
         self.assertTrue(review.stdout.startswith("SECOND MODEL UNAVAILABLE: Codex is at its usage limit"))
         self.assertFalse(out.exists(), "a spot check finds no Codex report for a review Codex didn't do")
 
-    def test_a_review_names_one_place_and_a_deliver_reviewer_needs_worktrees(self):
+    def test_a_review_needs_its_worktrees_and_a_role_file_its_heading(self):
         self.switch_on()
-        both = self.axis_review("--cwd", str(self.repo), "--worktree", str(self.repo), self.head)
-        self.assertNotEqual(both.returncode, 0)
-        self.assertIn("name the place to review", both.stderr)
-        deliver = self.codex("review", "--agent-type", "deliver-correctness-reviewer", "--label", "c", "--slug", "b1",
-                             "--brief", str(self.brief), "--runs", str(self.root / "runs"),
-                             "--agents-dir", str(self.ws / ".claude" / "agents"), "--cwd", str(self.repo))
-        self.assertNotEqual(deliver.returncode, 0)
-        self.assertIn("needs --agents-dir and a --worktree", deliver.stderr)
-        no_heading = self.codex("review", "--role-file", str(self.brief), "--label", "x", "--slug", "api",
-                                "--brief", str(self.brief), "--runs", str(self.root / "runs"), "--cwd", str(self.repo))
+        no_place = self.axis_review()
+        self.assertNotEqual(no_place.returncode, 0)
+        self.assertIn("needs a --worktree", no_place.stderr)
+        no_heading = self.codex("review", "--role-file", str(self.brief), "--label", "x", "--slug", "api", "--brief",
+                                str(self.brief), "--runs", str(self.root / "runs"), "--worktree", str(self.repo), self.head)
         self.assertIn("needs the --heading", no_heading.stderr)
         self.assertEqual(self.exec_calls(), [])
+
+    def test_a_deliver_reviews_run_key_is_the_one_main_gave_it(self):
+        self.switch_on()
+        self.assertEqual(self.review().returncode, 0)
+        sys.path.insert(0, str(HERE))
+        import codex
+        brief = self.brief.read_text()
+        key = codex.digest("deliver-correctness-reviewer", "correctness", brief, json.dumps([[str(self.repo), self.head]]),
+                           "gpt-6.2-astra", "high")
+        self.assertTrue((self.runs / f"correctness-{key}").is_dir(), "a review already running keeps its run across the install")
 
     def test_available_says_who_reviews_now(self):
         off = self.codex("available")

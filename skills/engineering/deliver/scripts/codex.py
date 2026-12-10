@@ -11,7 +11,7 @@ Usage:
   codex.py review --agent-type <reviewer agent> --label <label> --slug <slug> --brief <file> --runs <dir>
                   --agents-dir <dir> --worktree <repo> <head> [--worktree ...] [--out <file>] [--wait <seconds>]
   codex.py review --role-file <file> --heading <heading> --label <label> --slug <slug> --brief <file> --runs <dir>
-                  (--worktree <repo> <head> | --cwd <dir>) [--out <file>] [--wait <seconds>]
+                  --worktree <repo> <head> [--out <file>] [--wait <seconds>]
   codex.py available
 
 **The switch** is machine-wide: `~/.config/deliver/second-model.json` (DELIVER_SECOND_MODEL_SWITCH
@@ -68,8 +68,8 @@ before and after the run, comes from the `token_count` events of the run's rollo
 **A review from a role file** (`--role-file`, the `code-review` skill's axes) takes its role from
 that file instead of a deliver agent, and renders Codex's findings under --heading: a section one
 level below it per severity, then Follow-up when there are any, then Verified. It runs in Codex's
-read-only sandbox, in a worktree the run makes (--worktree) or in --cwd as it stands, uncommitted
-work included, with `templates/second-model/codex-brief-role-file.md` as the preamble.
+read-only sandbox, in the worktree the run makes, with `templates/second-model/codex-brief-role-file.md`
+as the preamble: those axes read the code and the spec, and prove nothing by running it.
 **`available`** prints `second model` and exits 0 when Codex can review now, and otherwise prints
 `Claude: <why>` and exits 1.
 
@@ -132,12 +132,6 @@ detached worktree at {head}. Look for bugs the commits introduce. Read with `git
 and `git diff`. Don't run builds or tests, and change no file. Your final message is a JSON object in
 the output schema you were given: put each defect under `findings`, and leave the fields you have no
 use for empty. Spend no more than about ten minutes."""
-# Where a review from a role file reads, for its preamble's {place}.
-READ_WORKTREE = """**You read a worktree the script made: {places}.** It is a detached checkout of the reviewed head.
-  Run your commands there, in Codex's read-only sandbox: they can read any file and write nothing. Don't build, test or
-  install anything, and never create, move or remove a worktree."""
-READ_CHECKOUT = """**You read the user's checkout, `{cwd}`, as it stands, uncommitted work included.** Run your commands
-  there, in Codex's read-only sandbox: they can read any file and write nothing. Don't build, test or install anything."""
 
 
 # Places and the record
@@ -439,13 +433,13 @@ def cmd_review(args) -> int:
     if not switch["on"]:
         print(f"{UNAVAILABLE}: the switch is off")
         return EXIT_UNAVAILABLE
-    if bool(args.worktree) == bool(args.cwd):
-        sys.exit("name the place to review: a --worktree per repository, or --cwd")
+    if not args.worktree:
+        sys.exit("a review on the second model needs a --worktree per repository")
     if args.agent_type:
         if args.agent_type not in REVIEWERS:
             sys.exit(f"{args.agent_type} isn't a reviewer the second model takes over ({', '.join(REVIEWERS)})")
-        if not args.agents_dir or args.cwd:
-            sys.exit("a deliver reviewer needs --agents-dir and a --worktree per repository")
+        if not args.agents_dir:
+            sys.exit("a deliver reviewer needs --agents-dir")
         agents_dir = Path(args.agents_dir)
         role = agent_file(agents_dir, args.agent_type)
         if not role:
@@ -459,19 +453,18 @@ def cmd_review(args) -> int:
             sys.exit(f"no role file {role}")
         profile, sandbox = None, "read-only"
     brief = Path(args.brief).read_text(encoding="utf-8")
-    sources = [(str(Path(r).resolve()), h) for r, h in args.worktree or []]
-    cwd = str(Path(args.cwd).resolve()) if args.cwd else None
-    key = digest(args.agent_type or str(role), args.heading or "", args.label, brief, json.dumps([sources, cwd]),
-                 switch["model"], switch["effort"])
+    sources = [(str(Path(r).resolve()), h) for r, h in args.worktree]
+    identity = (args.agent_type,) if args.agent_type else (str(role), args.heading)
+    key = digest(*identity, args.label, brief, json.dumps(sources), switch["model"], switch["effort"])
     run = (Path(args.runs) / f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', args.label)}-{key}").absolute()
     worktrees = [{"repo": repo, "path": str(run / f"worktree-{n}-{Path(repo).name}"), "head": head}
                  for n, (repo, head) in enumerate(sources, 1)]
     prompt = (build_prompt(role, brief, worktrees, switch["network"]) if args.agent_type
-              else role_file_prompt(role, brief, worktrees, cwd))
+              else role_file_prompt(role, brief, worktrees))
     request = {
         "kind": "review", "agentType": args.agent_type, "roleFile": None if args.agent_type else str(role),
         "heading": args.heading, "label": args.label, "slug": args.slug, "prompt": prompt, "worktrees": worktrees,
-        "cwd": cwd, "sandbox": sandbox, "model": switch["model"], "effort": switch["effort"], "homes": switch["homes"],
+        "sandbox": sandbox, "model": switch["model"], "effort": switch["effort"], "homes": switch["homes"],
         "network": switch["network"], "timeoutMinutes": switch["timeoutMinutes"], "attempts": 1,
         "startedAt": stamp(utcnow()), "profile": profile,
     }
@@ -529,10 +522,9 @@ def build_prompt(role: Path, brief: str, worktrees: list[dict], network: bool) -
     return prompt_of(preamble, role, brief)
 
 
-def role_file_prompt(role: Path, brief: str, worktrees: list[dict], cwd: str | None) -> str:
-    """A role file's prompt: the read-only preamble, naming the checkout or the worktree it reads."""
-    place = READ_CHECKOUT.format(cwd=cwd) if cwd else READ_WORKTREE.format(places=places(worktrees))
-    return prompt_of(ROLE_FILE_PREAMBLE.read_text(encoding="utf-8").replace("{place}", place), role, brief)
+def role_file_prompt(role: Path, brief: str, worktrees: list[dict]) -> str:
+    """A role file's prompt: the read-only preamble, naming the worktrees it reads."""
+    return prompt_of(ROLE_FILE_PREAMBLE.read_text(encoding="utf-8").replace("{worktrees}", places(worktrees)), role, brief)
 
 
 # The supervisor
@@ -589,7 +581,7 @@ def run_codex(binary: str, run: Path, request: dict, home: str, log) -> tuple[in
     worktrees = request["worktrees"]
     sandbox = request.get("sandbox") or "workspace-write"
     command = [binary, "exec", "--json", "-o", str(run / "last-message.json"), "--output-schema", str(SCHEMA),
-               "-m", request["model"], "-p", PROFILE_NAME, "-s", sandbox, "-C", request.get("cwd") or worktrees[0]["path"]]
+               "-m", request["model"], "-p", PROFILE_NAME, "-s", sandbox, "-C", worktrees[0]["path"]]
     env = codex_env(home)
     if sandbox == "workspace-write":
         for w in worktrees[1:]:
@@ -1106,7 +1098,6 @@ def main() -> None:
     p_review.add_argument("--runs", required=True)
     p_review.add_argument("--worktree", nargs=2, action="append", metavar=("REPO", "HEAD"),
                           help="a repository and the head to review in it; the run makes the worktree")
-    p_review.add_argument("--cwd", help="with --role-file: review this checkout as it stands, read-only")
     p_review.add_argument("--out", help="also save a finished review's report here")
     p_review.add_argument("--wait", type=float, default=540)
     sub.add_parser("available")
