@@ -10,6 +10,9 @@ Usage:
   codex.py off
   codex.py review --agent-type <reviewer agent> --label <label> --slug <slug> --brief <file> --runs <dir>
                   --agents-dir <dir> --worktree <repo> <head> [--worktree ...] [--out <file>] [--wait <seconds>]
+  codex.py review --role-file <file> --heading <heading> --label <label> --slug <slug> --brief <file> --runs <dir>
+                  (--worktree <repo> <head> | --cwd <dir>) [--out <file>] [--wait <seconds>]
+  codex.py available
 
 **The switch** is machine-wide: `~/.config/deliver/second-model.json` (DELIVER_SECOND_MODEL_SWITCH
 sets another path), read by every session and workspace on the machine. Without the file it is off.
@@ -62,6 +65,14 @@ before and after the run, comes from the `token_count` events of the run's rollo
 (`<home>/sessions/**/rollout-*-<thread id>.jsonl`, the `codex` limit's 10080-minute window), since
 `--json` carries no rate limits.
 
+**A review from a role file** (`--role-file`, the `code-review` skill's axes) takes its role from
+that file instead of a deliver agent, and renders Codex's findings under --heading: a section one
+level below it per severity, then Follow-up when there are any, then Verified. It runs in Codex's
+read-only sandbox, in a worktree the run makes (--worktree) or in --cwd as it stands, uncommitted
+work included, with `templates/second-model/codex-brief-role-file.md` as the preamble.
+**`available`** prints `second model` and exits 0 when Codex can review now, and otherwise prints
+`Claude: <why>` and exits 1.
+
 **`warm-up`** runs one short `codex exec` on a home, so its first-run setup happens before any two
 runs share it, and records it. --model, here or on `parallel-test`, sets the switch's model first,
 since the model is part of what they test. **`parallel-test`** starts --runs reviews (default 3) of one commit
@@ -94,6 +105,7 @@ from slot import slot_dir  # noqa: E402  the slots' directory, which Codex may w
 TEMPLATES = HERE.parent / "templates" / "second-model"
 SCHEMA = TEMPLATES / "findings.schema.json"
 BRIEF_PREAMBLE = TEMPLATES / "codex-brief.md"
+ROLE_FILE_PREAMBLE = TEMPLATES / "codex-brief-role-file.md"
 WRAPPER_PROMPT = TEMPLATES / "review-wrapper.md"
 PROFILE_NAME = "deliver-review"
 UNAVAILABLE = "SECOND MODEL UNAVAILABLE"
@@ -120,6 +132,12 @@ detached worktree at {head}. Look for bugs the commits introduce. Read with `git
 and `git diff`. Don't run builds or tests, and change no file. Your final message is a JSON object in
 the output schema you were given: put each defect under `findings`, and leave the fields you have no
 use for empty. Spend no more than about ten minutes."""
+# Where a review from a role file reads, for its preamble's {place}.
+READ_WORKTREE = """**You read a worktree the script made: {places}.** It is a detached checkout of the reviewed head.
+  Run your commands there, in Codex's read-only sandbox: they can read any file and write nothing. Don't build, test or
+  install anything, and never create, move or remove a worktree."""
+READ_CHECKOUT = """**You read the user's checkout, `{cwd}`, as it stands, uncommitted work included.** Run your commands
+  there, in Codex's read-only sandbox: they can read any file and write nothing. Don't build, test or install anything."""
 
 
 # Places and the record
@@ -421,26 +439,41 @@ def cmd_review(args) -> int:
     if not switch["on"]:
         print(f"{UNAVAILABLE}: the switch is off")
         return EXIT_UNAVAILABLE
-    if args.agent_type not in REVIEWERS:
-        sys.exit(f"{args.agent_type} isn't a reviewer the second model takes over ({', '.join(REVIEWERS)})")
-    if not args.worktree:
-        sys.exit("a review on the second model needs a --worktree per repository")
-    agents_dir = Path(args.agents_dir)
-    role = agent_file(agents_dir, args.agent_type)
-    if not role:
-        sys.exit(f"no role agent {args.agent_type}.md in {agents_dir} or ~/.claude/agents")
+    if bool(args.worktree) == bool(args.cwd):
+        sys.exit("name the place to review: a --worktree per repository, or --cwd")
+    if args.agent_type:
+        if args.agent_type not in REVIEWERS:
+            sys.exit(f"{args.agent_type} isn't a reviewer the second model takes over ({', '.join(REVIEWERS)})")
+        if not args.agents_dir or args.cwd:
+            sys.exit("a deliver reviewer needs --agents-dir and a --worktree per repository")
+        agents_dir = Path(args.agents_dir)
+        role = agent_file(agents_dir, args.agent_type)
+        if not role:
+            sys.exit(f"no role agent {args.agent_type}.md in {agents_dir} or ~/.claude/agents")
+        profile, sandbox = os.environ.get("DELIVER_PROFILE") or find_profile(agents_dir), "workspace-write"
+    else:
+        if not args.heading:
+            sys.exit("a review from --role-file needs the --heading its report goes under")
+        role = Path(args.role_file).resolve()
+        if not role.is_file():
+            sys.exit(f"no role file {role}")
+        profile, sandbox = None, "read-only"
     brief = Path(args.brief).read_text(encoding="utf-8")
-    sources = [(str(Path(r).resolve()), h) for r, h in args.worktree]
-    key = digest(args.agent_type, args.label, brief, json.dumps(sources), switch["model"], switch["effort"])
+    sources = [(str(Path(r).resolve()), h) for r, h in args.worktree or []]
+    cwd = str(Path(args.cwd).resolve()) if args.cwd else None
+    key = digest(args.agent_type or str(role), args.heading or "", args.label, brief, json.dumps([sources, cwd]),
+                 switch["model"], switch["effort"])
     run = (Path(args.runs) / f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', args.label)}-{key}").absolute()
     worktrees = [{"repo": repo, "path": str(run / f"worktree-{n}-{Path(repo).name}"), "head": head}
                  for n, (repo, head) in enumerate(sources, 1)]
+    prompt = (build_prompt(role, brief, worktrees, switch["network"]) if args.agent_type
+              else role_file_prompt(role, brief, worktrees, cwd))
     request = {
-        "kind": "review", "agentType": args.agent_type, "label": args.label, "slug": args.slug,
-        "prompt": build_prompt(role, brief, worktrees, switch["network"]),
-        "worktrees": worktrees, "model": switch["model"], "effort": switch["effort"], "homes": switch["homes"],
+        "kind": "review", "agentType": args.agent_type, "roleFile": None if args.agent_type else str(role),
+        "heading": args.heading, "label": args.label, "slug": args.slug, "prompt": prompt, "worktrees": worktrees,
+        "cwd": cwd, "sandbox": sandbox, "model": switch["model"], "effort": switch["effort"], "homes": switch["homes"],
         "network": switch["network"], "timeoutMinutes": switch["timeoutMinutes"], "attempts": 1,
-        "startedAt": stamp(utcnow()), "profile": os.environ.get("DELIVER_PROFILE") or find_profile(agents_dir),
+        "startedAt": stamp(utcnow()), "profile": profile,
     }
     if not supervisor_alive(run):
         earlier = read_json(run / "result.json")
@@ -469,17 +502,37 @@ def cmd_review(args) -> int:
     return 0 if result["status"] == "ok" else EXIT_UNAVAILABLE
 
 
+def cmd_available(args) -> int:
+    ok, why = availability()
+    print("second model" if ok else f"Claude: {'the switch is off' if why == 'off' else why}")
+    return 0 if ok else 1
+
+
 def find_profile(agents_dir: Path) -> str | None:
     """The workspace's delivery profile, next to the `.claude/agents` the role came from."""
     candidate = agents_dir.resolve().parent.parent / "docs" / "agents" / "delivery-profile.md"
     return str(candidate) if candidate.is_file() else None
 
 
-def build_prompt(role: Path, brief: str, worktrees: list[dict], network: bool) -> str:
-    places = "; ".join(f"`{w['path']}` for `{w['repo']}` at `{w['head']}`" for w in worktrees)
-    preamble = (BRIEF_PREAMBLE.read_text(encoding="utf-8").replace("{worktrees}", places)
-                .replace("{network}", "on: you can reach databases and servers on this machine" if network else "off"))
+def places(worktrees: list[dict]) -> str:
+    return "; ".join(f"`{w['path']}` for `{w['repo']}` at `{w['head']}`" for w in worktrees)
+
+
+def prompt_of(preamble: str, role: Path, brief: str) -> str:
     return f"{preamble.strip()}\n\n# The role\n\n{body_of(role)}\n\n# Your brief\n\n{brief.strip()}\n"
+
+
+def build_prompt(role: Path, brief: str, worktrees: list[dict], network: bool) -> str:
+    """A deliver reviewer's prompt: the deliver preamble, with its worktrees and network access."""
+    preamble = (BRIEF_PREAMBLE.read_text(encoding="utf-8").replace("{worktrees}", places(worktrees))
+                .replace("{network}", "on: you can reach databases and servers on this machine" if network else "off"))
+    return prompt_of(preamble, role, brief)
+
+
+def role_file_prompt(role: Path, brief: str, worktrees: list[dict], cwd: str | None) -> str:
+    """A role file's prompt: the read-only preamble, naming the checkout or the worktree it reads."""
+    place = READ_CHECKOUT.format(cwd=cwd) if cwd else READ_WORKTREE.format(places=places(worktrees))
+    return prompt_of(ROLE_FILE_PREAMBLE.read_text(encoding="utf-8").replace("{place}", place), role, brief)
 
 
 # The supervisor
@@ -534,12 +587,17 @@ def remove_worktree(worktree: dict) -> None:
 def run_codex(binary: str, run: Path, request: dict, home: str, log) -> tuple[int, bool]:
     """Run codex exec for the request; return its exit code and whether it was stopped at the time limit."""
     worktrees = request["worktrees"]
+    sandbox = request.get("sandbox") or "workspace-write"
     command = [binary, "exec", "--json", "-o", str(run / "last-message.json"), "--output-schema", str(SCHEMA),
-               "-m", request["model"], "-p", PROFILE_NAME, "-s", "workspace-write", "-C", worktrees[0]["path"]]
-    for w in worktrees[1:]:
-        command += ["--add-dir", w["path"]]
-    command += ["--add-dir", str(slot_dir()), "-"]
+               "-m", request["model"], "-p", PROFILE_NAME, "-s", sandbox, "-C", request.get("cwd") or worktrees[0]["path"]]
     env = codex_env(home)
+    if sandbox == "workspace-write":
+        for w in worktrees[1:]:
+            command += ["--add-dir", w["path"]]
+        command += ["--add-dir", str(slot_dir())]
+    else:
+        env["GIT_OPTIONAL_LOCKS"] = "0"  # git status may not refresh the index in a read-only sandbox
+    command.append("-")
     if request.get("profile"):
         env["DELIVER_PROFILE"] = request["profile"]
     (run / "last-message.json").unlink(missing_ok=True)
@@ -685,8 +743,8 @@ def sentence(text: str) -> str:
     return text if text.endswith((".", "?", "!")) else f"{text}."
 
 
-def finding_line(n: int, f: dict) -> str:
-    outside = " (outside the batch)" if f.get("outside_batch") else ""
+def finding_line(n: int, f: dict, scope: str = "the batch") -> str:
+    outside = f" (outside {scope})" if f.get("outside_batch") else ""
     return f"{n}. {f['location']}: {sentence(f['defect'])[:-1]}{outside}. Fix: {sentence(f['fix'])}"
 
 
@@ -699,6 +757,8 @@ def render_report(request: dict, data: dict, model_line: str) -> str:
     agent_type = request.get("agentType")
     findings = data.get("findings") or []
     follow_ups = data.get("follow_ups") or []
+    if request.get("heading"):
+        return render_under_heading(request["heading"], findings, follow_ups, data, model_line)
     if agent_type == "deliver-stand-in-reviewer" or request.get("kind") == "test":
         lines = [f"Reviewed head {data.get('reviewed_head') or 'unknown'}", "", model_line, ""]
         for f in findings:
@@ -733,6 +793,24 @@ def render_report(request: dict, data: dict, model_line: str) -> str:
     return "\n".join(lines).rstrip()
 
 
+def render_under_heading(heading: str, findings: list, follow_ups: list, data: dict, model_line: str) -> str:
+    """A role file's report: the heading, then a section one level below it per severity, Follow-up and Verified."""
+    level = (len(heading) - len(heading.lstrip("#"))) or 1
+    section = "#" * (level + 1)
+    lines = [heading, "", model_line, ""]
+    for severity in ("Blocking", "Should-fix", "Nit"):
+        mine = [f for f in findings if f.get("severity") == severity]
+        lines.append(f"{section} {severity}")
+        lines += [finding_line(n, f, "the change") for n, f in enumerate(mine, 1)] or ["none"]
+        lines.append("")
+    if follow_ups:
+        lines.append(f"{section} Follow-up")
+        lines += [follow_up_line(n, f) for n, f in enumerate(follow_ups, 1)]
+        lines.append("")
+    lines += [f"{section} Verified", str(data.get("verified") or "").strip() or "nothing recorded"]
+    return "\n".join(lines)
+
+
 def record_outcome(run: Path, request: dict, result: dict) -> None:
     """Keep the machine-wide record: the limit, an expired sign-in, Codex's weekly reading, and the run's line."""
     now = utcnow()
@@ -759,7 +837,8 @@ def record_outcome(run: Path, request: dict, result: dict) -> None:
                                 "readAt": stamp(now)}
     change_status(change)
     line = {"at": stamp(now), "run": str(run), "kind": request.get("kind"), "label": request.get("label"),
-            "slug": request.get("slug"), "agentType": request.get("agentType"), "model": request.get("model"),
+            "slug": request.get("slug"), "agentType": request.get("agentType"), "roleFile": request.get("roleFile"),
+            "model": request.get("model"),
             "effort": request.get("effort"), "home": result.get("home"), "outcome": result["cause"],
             "reason": result.get("reason"), "weekly": result.get("weekly"), "usage": result.get("usage"),
             "startedAt": request.get("startedAt")}
@@ -1016,21 +1095,26 @@ def main() -> None:
     p_on.add_argument("--without-parallel-test", action="store_true")
     sub.add_parser("off")
     p_review = sub.add_parser("review")
-    p_review.add_argument("--agent-type", required=True)
+    role = p_review.add_mutually_exclusive_group(required=True)
+    role.add_argument("--agent-type", help="a deliver reviewer, its role agent read from --agents-dir")
+    role.add_argument("--role-file", help="a reviewer's instructions in a file of their own, reported under --heading")
+    p_review.add_argument("--agents-dir")
+    p_review.add_argument("--heading", help="the markdown heading a --role-file review's report goes under")
     p_review.add_argument("--label", required=True)
     p_review.add_argument("--slug", required=True)
     p_review.add_argument("--brief", required=True)
     p_review.add_argument("--runs", required=True)
-    p_review.add_argument("--agents-dir", required=True)
     p_review.add_argument("--worktree", nargs=2, action="append", metavar=("REPO", "HEAD"),
                           help="a repository and the head to review in it; the run makes the worktree")
+    p_review.add_argument("--cwd", help="with --role-file: review this checkout as it stands, read-only")
     p_review.add_argument("--out", help="also save a finished review's report here")
     p_review.add_argument("--wait", type=float, default=540)
+    sub.add_parser("available")
     p_supervise = sub.add_parser("supervise")
     p_supervise.add_argument("run")
     args = parser.parse_args()
     commands = {"status": cmd_status, "warm-up": cmd_warm_up, "parallel-test": cmd_parallel_test, "on": cmd_on,
-                "off": cmd_off, "review": cmd_review, "supervise": cmd_supervise}
+                "off": cmd_off, "review": cmd_review, "available": cmd_available, "supervise": cmd_supervise}
     sys.exit(commands[args.command](args))
 
 

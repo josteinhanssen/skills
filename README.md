@@ -10,9 +10,20 @@ Skills live under `skills/<category>/<name>/SKILL.md`, the layout the installer 
 
 | Skill | Purpose |
 |---|---|
+| `engineering/code-review` | Review a branch, uncommitted work or a colleague's pull request on two axes, the repository's standards and the spec it came from. Codex reviews both when it can, Claude when it can't, and a spot check compares the two. A fork of Matt Pocock's skill |
 | `engineering/deliver` | Take the ADR and tickets from a grilling session to the integration branch and its dev deploy with sub-agents: Opus builds and checks its own risks, one strong review per batch |
 | `engineering/pursue` | Drive a goal the user sets ("get all of this deployed to test", "get this integration production ready") to its environment without the user: write the missing tickets, build them through deliver batches and quick batches, merge in rounds, and gather open questions for check-ins |
 | `personal/assist` | A long-running session on the devbox that keeps the user's agenda (to-dos, events, waiting-ons, heads-ups, notes, links) from what they tell it and from Slack, Linear, Outlook mail, their published calendars and their other Claude sessions, reminds them, briefs them each working morning, and says what to do now, in a pane beside it and a band in every session; `/jot` adds to it from any session |
+
+## code-review: the fork
+
+`skills/engineering/code-review/` is a fork of Matt Pocock's `code-review` ([mattpocock/skills](https://github.com/mattpocock/skills), commit `793bb19`), under the MIT licence in its own `LICENSE`. It keeps his two axes, Standards and Spec, his smell baseline and his rule that the two reports are never merged. ADR 0011 adds three things:
+
+- **Codex reviews both axes** through deliver's `codex.py review --role-file`, which runs each axis's instructions from `axes/` in Codex's read-only sandbox, on the checkout as it stands or on a worktree of a pull request's head. Claude reviews an axis when Codex can't, with the same instructions, and each report names its model.
+- **A spot check** runs Claude on a change Codex reviewed and reports which findings each model raised alone. It changes nothing.
+- **A colleague's pull request**, by number or branch, on GitHub or Azure DevOps, read in a worktree of its own. Nothing is posted to it unless the user asks.
+
+The fork is installed under the same name, `~/.agents/skills/code-review/`, in place of the copy `npx skills add mattpocock/skills` put there. Its entry is gone from `~/.agents/.skill-lock.json`, so `npx skills update` leaves it alone; `npx skills add mattpocock/skills --skill code-review` would overwrite it.
 
 ## assist: design
 
@@ -285,11 +296,16 @@ What it taught the skill:
 CONTEXT-MAP.md             the glossaries and how their contexts relate
 CONTEXT.md                 the words deliver and pursue use
 docs/adr/                  design decisions
+skills/engineering/code-review/
+  SKILL.md                 the two-axis review, on Codex or Claude, and the spot check
+  axes/                    the Standards and Spec instructions both models get
+  agents/openai.yaml       interface shim for the installer
+  LICENSE                  the upstream skill's MIT licence
 skills/engineering/deliver/
   SKILL.md                 commands, words, principles
   agents/openai.yaml       interface shim for the installer
   reference/               run, status and setup playbooks
-  templates/               the profile, the four role agents, the tracker clerk, the three goal roles, and the second model's wrapper prompt, brief and output schema
+  templates/               the profile, the four role agents, the tracker clerk, the three goal roles, and the second model's wrapper prompt, briefs and output schema
   workflows/               the workflow script every spawn point renders from
   scripts/                 state file, workflow renderer, agent check, ticket merge, merge verification, sweep, cost, report saver, quiet runner, heavy-job slots, usage reader, the second model's reviews and switch, the findings tally, and their tests
 skills/engineering/pursue/
