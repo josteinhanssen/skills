@@ -4,7 +4,7 @@ workflow run's agents.
 
 Usage (run from the workspace root the profile names):
   workflow.py render --slug <slug> --step "<step>" --phase <phase> --agent-type <role agent> [--agent-type ...]
-                     [--agents-dir <dir>] [--profile <path>]
+                     [--claude] [--agents-dir <dir>] [--profile <path>]
   workflow.py settings [--slug <slug>] [--agents-dir <dir>] [--profile <path>]
   workflow.py agents <run id | run directory>
 
@@ -16,6 +16,16 @@ type's model and effort. It writes those into the script too: a workflow agent o
 the session's model and effort, whatever its agent type says. Exit 1 when a role agent's file is
 missing.
 
+When a reviewer is among the agent types (correctness, quality, stand-in), `render` asks
+`codex.py` whether the second model reviews now (ADR 0011). With the machine's switch off it prints
+nothing more and the script runs every agent on Claude, as before. With it on and Codex able to
+review, the script runs those reviewers through a Haiku wrapper on Codex, with the Claude agent in
+its place when Codex can't, and `render` prints a `second model:` line saying so and what the
+Workflow args need: briefFile and worktrees instead of brief. With it on and Codex unable to review,
+it prints a `second model:` line with the reason, and the reviewers run on Claude. --claude keeps
+every reviewer on Claude whatever the switch says: a spot check is Claude's review of a batch the
+second model reviewed.
+
 A role's model and effort come from three layers, the later winning field by field:
   default  the role agent's frontmatter (in --agents-dir, default `.claude/agents`, then
            `~/.claude/agents`), as setup installs it;
@@ -23,9 +33,11 @@ A role's model and effort come from three layers, the later winning field by fie
            frontmatter's), for every run in the workspace;
   run      the batch's `agentSettings` in `.deliver/state.json`, `{role: {model, effort}}`, read only
            when the state holds batch --slug.
-A role is `implementer`, `correctness-reviewer`, `quality-reviewer`, `fixer` or `tracker-clerk`, or one
+A role is `implementer`, `correctness-reviewer`, `quality-reviewer`, `fixer` or `tracker-clerk`, one
 of the goal roles a goal session spawns (`quick-implementer`, `stand-in-reviewer`, `goal-planner`),
-with or without `deliver-`. A model is an alias (opus, sonnet, haiku, fable) or a `claude-` id; an
+with or without `deliver-`, or `review-wrapper`, the agent that runs a review on the second model.
+The wrapper is no installed agent: its default model and effort come from the skill's
+`templates/second-model/review-wrapper.md`, and `settings` shows it only while the switch is on. A model is an alias (opus, sonnet, haiku, fable) or a `claude-` id; an
 effort is low, medium, high, xhigh or max. Haiku 4.5 and older take no effort, so a role on one drops
 any it is given; Haiku 5.5, which the `haiku` alias names, takes one. `settings` prints every role's
 model and effort and the layer each came from, and exits 1 on a role, model or effort no layer may
@@ -51,11 +63,15 @@ import sys
 import time
 from pathlib import Path
 
-PHASES = ("Plan", "Build", "Quick build", "Final review", "Fix", "Confirm", "Bot review", "Tracker")
+import codex
+
+PHASES = ("Plan", "Build", "Quick build", "Final review", "Fix", "Confirm", "Spot check", "Bot review", "Tracker")
 REQUIRED_ROLES = ("implementer", "correctness-reviewer", "quality-reviewer", "fixer", "tracker-clerk")
 # Roles only a goal session (the pursue skill) spawns; pursue's setup installs them.
 GOAL_ROLES = ("quick-implementer", "stand-in-reviewer", "goal-planner")
-ROLES = REQUIRED_ROLES + GOAL_ROLES
+# The agent that runs a review on the second model (ADR 0011); its defaults come from a template, not an installed agent.
+WRAPPER_ROLE = "review-wrapper"
+ROLES = REQUIRED_ROLES + GOAL_ROLES + (WRAPPER_ROLE,)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL = re.compile(r"^(opus|sonnet|haiku|fable|claude-[a-z0-9.-]+)$")
 NO_EFFORT = re.compile(r"claude-(haiku-4|3-5-haiku|3-haiku)")  # Haiku 4.5 and older
@@ -187,11 +203,13 @@ def takes_effort(model: str) -> bool:
 
 
 def default_layer(agents_dir: Path) -> dict[str, dict[str, str]]:
-    """Each role agent's `model` and `effort` from its frontmatter; a role whose file is missing is left out."""
+    """Each role agent's `model` and `effort` from its frontmatter; a role whose file is missing is left out.
+    The review wrapper's come from its template in the skill."""
     layer = {}
     for role in ROLES:
-        for directory in (agents_dir, Path.home() / ".claude" / "agents"):
-            path = directory / f"deliver-{role}.md"
+        places = [codex.WRAPPER_PROMPT] if role == WRAPPER_ROLE else [
+            directory / f"deliver-{role}.md" for directory in (agents_dir, Path.home() / ".claude" / "agents")]
+        for path in places:
             if path.is_file():
                 fields = frontmatter(path)
                 layer[role] = {f: checked(role, f, fields[f], str(path))
@@ -278,8 +296,26 @@ def changed(settings: dict[str, dict[str, tuple[str, str]]]) -> str:
     return ", ".join(parts)
 
 
+def second_model(args: argparse.Namespace, settings: dict[str, dict[str, tuple[str, str]]]) -> tuple[dict | None, str]:
+    """The SECOND literal for the script and the `second model:` line to print, both empty when nothing changes."""
+    reviewers = [t for t in args.agent_type if t in codex.REVIEWERS]
+    if not reviewers or args.claude:
+        return None, ""
+    ok, why = codex.availability()
+    if not ok:
+        return None, "" if why == "off" else f"second model: Claude reviews, because {why}"
+    wrapper = {field: value for field, (value, _) in settings[WRAPPER_ROLE].items()}
+    config = codex.render_config(reviewers, args.slug, Path(".deliver") / args.slug / "second-model", Path(args.agents_dir), wrapper)
+    switch = codex.read_switch()
+    return config, (f"second model: {', '.join(reviewers)} review on {switch['model']} at {switch['effort']} reasoning, "
+                    f"through a wrapper on {describe(settings[WRAPPER_ROLE], 'model')} labelled `<label> · {switch['model']}`; "
+                    f"give each briefFile and worktrees in the Workflow args instead of brief. The Claude agent reviews in "
+                    f"its place when Codex can't, unless args has atCap")
+
+
 def render(args: argparse.Namespace) -> None:
     settings = effective(Path(args.agents_dir), Path(args.profile), STATE, args.slug)
+    second, note = second_model(args, settings)
     roles = {}
     for agent_type in args.agent_type:
         role = role_of(agent_type, "--agent-type")
@@ -287,13 +323,14 @@ def render(args: argparse.Namespace) -> None:
             setup = "/pursue setup" if role in GOAL_ROLES else "/deliver setup"
             sys.exit(f"no role agent {agent_type}.md in {args.agents_dir} or ~/.claude/agents (run {setup})")
         roles[agent_type] = {field: value for field, (value, _) in settings[role].items()}
-    literal = lambda value: json.dumps(value, ensure_ascii=False)
+    literal = lambda value: json.dumps(value, ensure_ascii=False)  # noqa: E731
     script = (
         TEMPLATE.read_text(encoding="utf-8")
         .replace("__NAME__", literal(f"deliver {args.slug} · {args.step}"))
         .replace("__DESCRIPTION__", literal(f"{args.phase} for batch {args.slug}: {', '.join(args.agent_type)}"))
         .replace("__PHASE__", literal(args.phase))
         .replace("__ROLES__", literal(roles))
+        .replace("__SECOND__", literal(second))
     )
     name = re.sub(r"[^a-z0-9]+", "-", args.step.lower()).strip("-") or "spawn"
     out = Path(".deliver") / args.slug / "workflows" / f"{name}.js"
@@ -303,12 +340,17 @@ def render(args: argparse.Namespace) -> None:
     for agent_type in args.agent_type:
         fields = settings[role_of(agent_type, "--agent-type")]
         print(f"{agent_type}: model {describe(fields, 'model')}, effort {describe(fields, 'effort')}")
+    if note:
+        print(note)
 
 
 def show_settings(args: argparse.Namespace) -> None:
     settings = effective(Path(args.agents_dir), Path(args.profile), STATE, args.slug)
     rows = [("role", "model", "effort")]
+    switch = codex.read_switch()
     for role in ROLES:
+        if role == WRAPPER_ROLE and not switch["on"]:
+            continue
         fields = settings.get(role)
         missing = "not installed (optional: pursue's setup installs it)" if role in GOAL_ROLES else "not installed (run /deliver setup)"
         rows.append((role, missing, "") if fields is None
@@ -316,6 +358,10 @@ def show_settings(args: argparse.Namespace) -> None:
     widths = [max(len(row[i]) for row in rows) for i in range(2)]
     for row in rows:
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]}".rstrip())
+    if switch["on"]:
+        ok, why = codex.availability()
+        print(f"reviews: {'on the second model, ' + switch['model'] + ' at ' + switch['effort'] + ' reasoning' if ok else 'on Claude, because ' + why}"
+              f" (the switch is on: `codex.py status`)")
 
 
 def agents(args: argparse.Namespace) -> None:
@@ -345,6 +391,7 @@ def main() -> None:
     p_render.add_argument("--step", required=True)
     p_render.add_argument("--phase", required=True, choices=PHASES)
     p_render.add_argument("--agent-type", required=True, action="append")
+    p_render.add_argument("--claude", action="store_true", help="keep every reviewer on Claude (a spot check)")
     p_settings = sub.add_parser("settings")
     p_settings.add_argument("--slug", help="include this batch's agentSettings from the state file")
     for p in (p_render, p_settings):

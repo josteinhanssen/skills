@@ -57,6 +57,7 @@ Check the workspace (`reference/setup.md`, Check). A missing piece that only the
    - the batches and their order;
    - the merge authority as recorded;
    - today's cap;
+   - who reviews, when the second model's switch is on: the `reviews:` line of `workflow.py settings`;
    - anything already parked.
 
    Ask nothing, and start the first batches straight away. The user corrects the plan at any check-in.
@@ -84,6 +85,7 @@ The goal moves when you start work: a batch whose tickets are unblocked, the nex
 - **Full test rungs** take the workspace lock. Run `goal.py lock acquire --name full-rung --holder <batch slug>` before the local part of run.md 5.1's full rung (and of a quick batch's), and `release` with the same holder after it. Batch pipelines run on the host and take no lock. When someone else holds the lock, run the rung after they finish, or at the next heartbeat. The rung itself runs through `run-quiet.sh --rung <repository> <full or full-local>`, as run.md 5.1 says: the lock keeps two of this workspace's rungs apart, and the slots keep them within the machine's memory alongside every other session's work.
 - **Usage.** After every ticket, run `goal.py cap`.
   - Exit 3 means the day's cap is reached. Start no new ticket, and let running tickets finish. Batches whose tickets are all merged go on through review and delivery, as run.md's cap rule says.
+  - While the second model's switch is on, a review at the cap still starts on Codex, which spends no Claude limit but its wrapper's. Put `"atCap": true` in the review's Workflow args. A review Claude would do in Codex's place then waits for the next working day like any other new work: the workflow returns the wrapper's `SECOND MODEL UNAVAILABLE` line without running Claude, or `render` says Claude reviews. Launch that review again after the next working day's `goal.py cap`. With the switch off, reviews at the cap run on Claude as before.
   - Then run `goal.py wait --cap --until <the next working day's start> --reason "daily cap"`. The cap wait stops only new tickets: the heartbeat and the Stop hook keep batches already in flight moving.
   - A reading up to two hours old stands in when `claude` gives no new one, and `cap` says so. Exit 4 means no reading for longer. Start no new ticket, and run the `goal.py wait --cap` it prints, which retries in 30 minutes. During a longer wait, such as the daily cap's, it says to keep that wait instead. Unless an open question already asks it, raise an action question that blocks nothing (`--blocks ''`): the user checks the machine's `claude` login. Batches in flight carry on as they do at the cap. If readings come back before the user checks in, say so when you put the question, and leave the answer to them.
 - **Long waits.** When a wait runs longer than two hours and nothing is in flight, replace the recurring heartbeat with a one-shot heartbeat at the wait's end:
@@ -101,6 +103,7 @@ Run.md from the batch's root, steps 2 to 6, with these changes:
 - **Step 1.** There is no budget question. After `state.py init` (step 3), run `batch set weeklyAtStart=<the weekly percentage goal.py cap last printed> weeklyCap=<today's cap> lane=deliver goal=<goal slug> mergeConsent=yes`, adding `stackedOn=<slug>` for a stacked batch. The root's `notes.md` points at `GOAL/notes.md` instead of copying it.
 - **The brief.** When the batch has no ADR, briefs name `GOAL/brief.md` where they would name the ADR. The scope test counts the goal's tickets (`tickets.md` in each root, plus `GOAL/goal.json`) against the goal's outcome (ADR 0004).
 - **A ticket that came from a quick batch** (NOT QUICK) has its earlier attempt on `wip/<its quick branch>`. Name that branch in the implementer's brief as something to read, not to build on.
+- **The second model.** The final review, the confirm pass and the stand-in follow run.md's **Reviews on the second model**, with the cap rule in **Usage** above. Codex's expired sign-in is an open question (Open questions), not a line at the end.
 - **Step 5.** The local bot review runs beside the final reviewers, on the same head: start it at 5.1 with **Delivering a batch**, step 1's command, and save its output there. Sort it at 5.3 as **Delivering a batch**, step 2 says, except that its valid in-scope findings go to the fix round's one fixer with the reviewers' findings, so the bot gets no fixer of its own (ADR 0007).
 - **BLOCKED, a dispute that would change a decision, a failure after its one attempt** (run.md steps 4, 6 and 8): each becomes an open question that parks the ticket or the batch. None is a stop.
 - **Liveness.** An agent the user killed from the background tasks is relaunched as a continuation at the next heartbeat. Run.md would ask first; a goal session doesn't. Say so in the next status. The user makes it stay stopped by parking the ticket or pausing the goal.
@@ -136,7 +139,7 @@ From the batch's root:
 This replaces run.md step 7.1 to 7.3, for both lanes. It starts with the batch in `delivering` and each repository's `reviewedHead` recorded.
 
 1. **The bot's review, before the pull request.** A deliver batch's ran beside its final review (Deliver-lane batches, Step 5): go to step 3. For a quick batch, in each scratch worktree, run the profile's local bot review with the integration branch as base, and save its output to `.deliver/<slug>/bot-review.md` in the root. When the profile has none, the CLI is rate-limited, or it fails:
-   - for a quick batch, launch `deliver-stand-in-reviewer` on `baseHead..reviewedHead` (step `stand-in`, phase `Bot review`), and save its report the same way;
+   - for a quick batch, launch `deliver-stand-in-reviewer` on `baseHead..reviewedHead` (step `stand-in`, phase `Bot review`), and save its report the same way, with `--reviewed-by`. On the second model it gets a brief file and a worktree at `reviewedHead` (run.md, Reviews on the second model);
    - for a deliver batch, the final review stands. Note in the pull request description that the bot's local review didn't run.
 2. **Sort what it found** with the scope test.
    - Valid in-scope findings go to one fixer (step `bot fix`, phase `Bot review`), as the fix round does: its own fix branch, merged fast-forward, its delta read with `verify-merge.py --delta`, and the unit rung run again. Then record the new `reviewedHead`.
@@ -201,6 +204,8 @@ On "not yet", record the answer, and prepare it again after the next merge round
 ## 3. Open questions
 
 Every stop that run.md lists in step 8 becomes an open question here. So do the planner's questions, and anything only a person can do: a credential, a pipeline permission, a partner's consent, a pull request the permission check won't let you complete. An open question parks only what it blocks.
+
+A review that returns `SECOND MODEL UNAVAILABLE: Codex's sign-in has expired` is one of those: only the user can sign in again. Unless an open question already asks it, raise an action question that blocks nothing (`--blocks ''`): the user runs `codex login --device-auth` in a terminal on the devbox, and `DELIVER/scripts/codex.py status` then says the second model reviews. Claude reviews in Codex's place until then, so nothing waits on it.
 
 To raise one:
 
@@ -301,4 +306,5 @@ Start with **Needs you**: the follow-ups assigned to the user and any open quest
 - the open questions with their answers and how long each waited;
 - the added tickets and follow-ups filed;
 - the cost rows, today's usage against the pace, and the number of heartbeat turns that acted;
+- per batch, the findings each model raised and the fixer's verdicts on them (`DELIVER/scripts/findings.py tally --batch <slug>`, from the batch's root);
 - for each change a user can see, a short smoke test on the environment it reached: where to click and what should happen.

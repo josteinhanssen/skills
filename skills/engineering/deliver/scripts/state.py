@@ -49,6 +49,8 @@ KNOWN_BATCH_KEYS = {
     "slug", "adr", "phase", "owner", "startedAt", "closedAt", "sessionDir", "sessionJsonl",
     "weeklyAtStart", "weeklyCap", "weeklyAtEnd", "mergeConsent", "agentSettings", "reviewers", "fixer",
     "confirm", "clerks", "followUps", "addedTickets", "needsYou",
+    # Written while the second model's switch is on (ADR 0011).
+    "reviewedBy", "codexWeeklyAtStart", "codexWeeklyAtEnd", "spotCheck",
     # Written by a goal session (the pursue skill) on its batches.
     "lane", "goal", "parkedOn", "stackedOn", "botReview", "readyAt",
 }

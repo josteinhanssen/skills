@@ -135,10 +135,21 @@ The session stops for the user only for a product or scope question, anything pa
 | Quality reviewer | Opus 5.5, xhigh | the whole batch, against its own fixed bar | read, shell; returns its findings |
 | Fixer | Opus 5.5, high | the one fix round, or one CI or deploy failure | files, shell, skills |
 | Tracker clerk | Haiku 5.5, medium | a numbered list of tracker writes | the tracker's tools; no files or shell |
+| Review wrapper | Haiku 5.5, low | one review on the second model, while its switch is on | told to run only `codex.py review` and return what it prints |
 
 The models and efforts above are the defaults, set in each role agent's frontmatter. The profile's Agents table changes them for a workspace, and `--model <role>=<model>` and `--effort <role>=<effort>` change them for one run. `scripts/workflow.py settings` shows what each role runs on and where each value came from, and the cost row of a batch that ran a role off its default names that role. No role but the tracker clerk gets MCP servers, and none spawns another agent. Each runs in a workflow the orchestrator launches for its step (`deliver <slug> · ATE-543`, `deliver <slug> · final review`), which shows its agents, with their models, in the background tasks. A workflow agent can't be resumed, so going back to one means a continuation: a fresh agent of the same role with the earlier brief, its worktree as it stands, and either one thing to do or the rest of the work. The clerk exists so that the whole issues a tracker echoes back after each write land in a throwaway Haiku context instead of the orchestrator's. The quality reviewer's bar covers reuse, size, module depth, named smells and error handling that hides failures. It applies whether or not a repository documents standards, and "the existing code does it this way" is never a defence.
 
 Setup copies the role agents into each workspace, so a skill update doesn't reach them on its own. Every run starts with `scripts/agents.py check`, which compares them with the installed templates, and `update` rewrites the ones that differ and keeps each one's Profile section. Three MemoryPage batches ran the ADR 0004 playbook with the agents from before it, and none of their implementers fixed anything in passing.
+
+### Reviews on a second model
+
+ADR [0011](docs/adr/0011-reviews-on-a-second-model.md) moves every review to Codex, on the user's ChatGPT subscription, while Claude orchestrates, implements and fixes. Reviews were about a sixth of a week's Claude limit, and a reviewer from the writer's own model family shares its blind spots. It is built switched off: until the user signs in and turns the machine's switch on, every review runs on Claude as above.
+
+- **One switch per machine.** `scripts/codex.py on` and `off` keep it in `~/.config/deliver/second-model.json`, for every workspace and session on the machine. `on` refuses until the CLI is installed and every sign-in is warmed up and, with one sign-in, until the parallel test has passed (setup's The second model). `codex.py status` shows which model reviews now, and why.
+- **A wrapper keeps the workflow view.** `workflow.py render` puts the final review's reviewers, the confirm pass and the stand-in on Codex when the switch is on and Codex can review. Each runs as a Haiku agent labelled `<label> · <model>` that starts `codex.py review` and returns Codex's findings. The wrapper is no installed agent: its prompt comes from `templates/second-model/`, so no workspace needs a new agent file, and a session that started before the switch went on can run it.
+- **Codex gets the role's brief.** `codex.py` runs `codex exec` with the installed role agent's instructions, Profile section included, the orchestrator's brief, and an output schema, then renders Codex's JSON into the role's findings format under a `Reviewed by:` line. Codex works in worktrees of its own at the reviewed head, in its workspace-write sandbox, and runs builds and tests through the heavy-job slots. The review runs under a supervisor of its own, so the wrapper only waits on it, nine minutes per call, and a continuation picks up the same run.
+- **Claude reviews when Codex can't.** A usage limit, an expired sign-in or a failed run makes the wrapper return one `SECOND MODEL UNAVAILABLE` line, and the Claude reviewer of that role reviews in the same workflow without asking. A usage limit is remembered until the weekly window resets and an expired sign-in until the user signs in again, so later reviews go straight to Claude. An expired sign-in is a line under Needs you in a run, and an open question in a goal session. At a goal's daily cap a Codex review still starts, but a Claude review in its place waits for the next working day.
+- **Findings carry their model.** `save-report.py --reviewed-by` adds the model's line to a Claude reviewer's findings, and Codex's carry their own. `findings.py` tallies the fixer's verdicts per model (fixed, disputed, too big), which a batch's cost row records with Codex's own weekly reading. A spot check, when the user asks, runs Claude's reviewers on a Codex-reviewed batch and reports the difference without touching the batch.
 
 ### Cost controls
 
@@ -147,7 +158,7 @@ Setup copies the role agents into each workspace, so a skill update doesn't reac
 - An explicit `tools` list per agent keeps MCP tool definitions out of every call. The tracker clerk is the exception: it inherits the session's tools with the local ones disallowed, and runs on Haiku.
 - One or two tickets at a time, each from the batch head: no rebases, grants or locks.
 - `autoContinueAtUsageLimit: true` lets a batch wait out a 5-hour limit; the weekly cap stops it.
-- `scripts/cost.py` appends one row per batch to `.deliver/costs.md`: weighted tokens per ticket, an Opus-equivalent figure that prices Haiku and Sonnet turns at their share of Opus, the weekly percentage per ticket (a reading that counts every session on the account), and follow-ups per ticket. Its `--markdown` output gives each row's peak context and the correctness reviewer's. The target is 12M weighted per ticket or less over the first three batches.
+- `scripts/cost.py` appends one row per batch to `.deliver/costs.md`: weighted tokens per ticket, an Opus-equivalent figure that prices Haiku and Sonnet turns at their share of Opus, the weekly percentage per ticket (a reading that counts every session on the account), follow-ups per ticket, Codex's weekly percentage per ticket, and the findings per model with the fixer's verdicts. Its Slug cell names the model that did each review while the second model's switch is on. Its `--markdown` output gives each row's peak context and the correctness reviewer's. The target is 12M weighted per ticket or less over the first three batches.
 
 ### Memory
 
@@ -278,9 +289,9 @@ skills/engineering/deliver/
   SKILL.md                 commands, words, principles
   agents/openai.yaml       interface shim for the installer
   reference/               run, status and setup playbooks
-  templates/               the profile, the four role agents, the tracker clerk and the three goal roles
+  templates/               the profile, the four role agents, the tracker clerk, the three goal roles, and the second model's wrapper prompt, brief and output schema
   workflows/               the workflow script every spawn point renders from
-  scripts/                 state file, workflow renderer, agent check, ticket merge, merge verification, sweep, cost, report saver, quiet runner, heavy-job slots and their test
+  scripts/                 state file, workflow renderer, agent check, ticket merge, merge verification, sweep, cost, report saver, quiet runner, heavy-job slots, usage reader, the second model's reviews and switch, the findings tally, and their tests
 skills/engineering/pursue/
   SKILL.md                 commands, words, principles, and the Stop hook in its frontmatter
   agents/openai.yaml       interface shim for the installer

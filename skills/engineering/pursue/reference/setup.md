@@ -1,6 +1,6 @@
 # pursue setup
 
-Gets a deliver workspace ready for goal sessions. Run `/deliver setup` first: a goal session needs the delivery profile and deliver's five role agents. Run this once per workspace, and again when the skill changes its goal roles or the profile's Goals section.
+Gets a deliver workspace ready for goal sessions. Run `/deliver setup` first: a goal session needs the delivery profile and deliver's five role agents. Run this once per workspace, and again when the skill changes its goal roles or the profile's Goals section. Reviews on the second model are set up once per machine, in deliver's `reference/setup.md`, The second model; a goal session needs nothing more for them.
 
 ## Check
 

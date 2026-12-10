@@ -1,6 +1,6 @@
 # deliver setup
 
-Writes the project profile and installs the role agents. Run once per workspace, again when the project changes, and once to migrate a profile written for the old `deliver` (plan, spec, run, close).
+Writes the project profile and installs the role agents. Run once per workspace, again when the project changes, and once to migrate a profile written for the old `deliver` (plan, spec, run, close). **The second model** (at the end) is set up once per machine, not per workspace.
 
 ## 1. Discover before asking
 
@@ -53,3 +53,17 @@ Create `.deliver/` at the workspace root. If the workspace root is a git reposit
 ## 7. Report
 
 What was discovered, what was asked, the profile path, the installed agents, the settings changed, and anything the user should verify by hand (a CLI not signed in, a pipeline id guessed from a name).
+
+## The second model
+
+Once per machine, when the user asks to turn on reviews by the second model (ADR 0011): Codex on their ChatGPT subscription. It covers every workspace and session on the machine, and it is off until the last step. While it is off, nothing here has run, and every review runs on Claude. Run the scripts from this skill's installed `scripts/` directory. Never sign in to Codex or any OpenAI service yourself, and never ask the user for a code or a password in the chat: they sign in in a terminal on the machine.
+
+1. **Install the Codex CLI**: `npm install -g @openai/codex`, then check that `command -v codex` finds it from the Bash tool, whose shell isn't a login shell (with mise, run `mise reshim`). `codex --version` should print 0.175.0 or later: `codex.py` relies on that version's `exec` flags, its `--output-schema`, and the rate limits in its session files. Codex's Linux sandbox needs `bwrap`; `codex sandbox --permission-profile :workspace --cd /tmp -- true` exits 0 when it works.
+2. **Keep the sign-in in a file.** Put `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, so the sign-in is `~/.codex/auth.json`, which Codex locks while it refreshes a token and `codex.py` watches for a new sign-in.
+3. **The user signs in.** They enable device code sign-in in ChatGPT's security settings (Settings, Security), then run `codex login --device-auth` in a terminal on this machine and follow its link. `codex login status` then prints `Logged in using ChatGPT`.
+4. **Warm up**: `codex.py warm-up`. One short run on the fresh `CODEX_HOME`, so its first-run setup happens before two runs share it.
+5. **The parallel test**: `codex.py parallel-test --repo <a repository in a workspace>`. It reviews that repository's last three commits three times at once on the one sign-in, the way parallel reviews will, and takes a few minutes. When it passes, go on. When a run fails on its sign-in, each review slot needs a sign-in of its own. Per extra slot, with `<dir>` such as `~/.codex-2`: the same `config.toml` line in `<dir>`, the user's `CODEX_HOME=<dir> codex login --device-auth`, and `codex.py warm-up --home <dir>`. Then step 7 names every home: `codex.py on --home ~/.codex --home ~/.codex-2 ...`, and each review holds one home while it runs. When the test says no token was refreshed while it ran, it passed without testing the lock; the first real reviews keep testing it, and `codex.py status` reports a sign-in that failed while another review shared its home.
+6. **The model.** The switch defaults to `gpt-6.2-astra`, the catalog's most capable model, at high reasoning. `codex debug models` lists the catalog the signed-in CLI uses; when its most capable model is another, pass it to step 7 as `--model <id>`.
+7. **Turn it on**: `codex.py on [--home <dir>]... [--model <id>]`. It refuses until every home is signed in and warmed up, and, with one home, until the parallel test has passed. There is no role agent to install: the wrapper that runs each review comes from this skill's `templates/second-model/`, so workspaces need no new agent files, and sessions already running pick the switch up at their next review.
+
+`codex.py status` shows the switch, each home's sign-in, the parallel test, Codex's weekly reading, which model reviews now and why, and the last runs. `codex.py off` turns it off and keeps the settings; every review then runs on Claude again. When the sign-in expires, runs say so and fall back to Claude, and the user signs in again as in step 3.
