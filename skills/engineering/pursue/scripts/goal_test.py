@@ -85,7 +85,7 @@ class CapTest(unittest.TestCase):
         (self.workspace / "docs" / "agents" / "delivery-profile.md").write_text("# Profile\n")
         self.usage = root / "usage.py"
         self.env = dict(os.environ, CLAUDE_CODE_SESSION_ID="the-session", PURSUE_USAGE=str(self.usage),
-                        DELIVER_SLOT_DIR=str(root / "slots"))
+                        DELIVER_SLOT_DIR=str(root / "slots"), TZ="Europe/Oslo")
         result = self.goal_py("init", "--slug", "g", "--statement", "ship it", "--environment", "dev", "--pace", "20",
                               "--working-days", "1-7")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -128,6 +128,21 @@ class CapTest(unittest.TestCase):
         self.assertIn("goal.py wait --cap --until 2026-12-10T14:30", result.stdout)
         self.assertIn("--reason 'no usage reading'", result.stdout)
         self.assertNotIn("lastReading", self.pace())
+
+    def test_an_old_reading_at_the_cap_still_stops_new_tickets(self):
+        self.usage_prints({"weekly": 45, "resetsAt": "2026-12-16T00:00:00+00:00", "readAt": "2026-12-10T12:00:00+00:00",
+                           "stale": True, "ageMinutes": 80, "error": "`claude` gave no answer within 60 s"})
+        result = self.goal_py("cap", "--now", "2026-12-10T14:20:00+01:00")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("at the cap: 45% used (a reading from 80 min ago", result.stdout)
+
+    def test_no_reading_keeps_a_longer_wait_that_is_running(self):
+        self.assertEqual(self.goal_py("wait", "--cap", "--until", "2026-12-11T07:00:00+01:00", "--reason", "daily cap").returncode, 0)
+        self.usage_prints({"error": "no usage reading: `claude` exited 1"}, code=4)
+        result = self.goal_py("cap", "--now", "2026-12-10T23:00:00+01:00")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("keep the wait until 2026-12-11T07:00", result.stdout)
+        self.assertNotIn("goal.py wait --cap --until", result.stdout)
 
     def test_a_reading_given_by_hand_still_works(self):
         result = self.goal_py("cap", "--weekly", "30", "--resets", "2026-12-16T00:00:00+00:00",

@@ -141,6 +141,42 @@ class UsageTest(unittest.TestCase):
         self.fake([], code=1)
         self.assertEqual(self.run_usage().returncode, 4)
 
+    def test_a_hung_claude_gives_up_in_time_and_falls_back(self):
+        path = self.root / "claude"
+        path.write_text("#!/bin/sh\nsleep 30\n")
+        path.chmod(0o755)
+        self.save(30, read_minutes_ago=60)
+        result = self.run_usage("--json", extra_env={"DELIVER_USAGE_TIMEOUT": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        reading = json.loads(result.stdout)
+        self.assertTrue(reading["stale"])
+        self.assertIn("no answer within 1 s", reading["error"])
+
+    def test_names_the_five_hour_window_at_its_limit(self):
+        hit = event(0.2)
+        hit["rate_limit_info"]["unifiedWindows"]["five_hour"] = {"utilization": 1.0, "resetsAt": int(RESETS.timestamp()),
+                                                                 "status": "rejected"}
+        self.fake([hit, RESULT])
+        result = self.run_usage()
+        self.assertIn("20% of the weekly limit used", result.stdout)
+        self.assertIn("at its limit: five_hour", result.stdout)
+
+    def test_a_limit_named_only_at_the_top_counts(self):
+        hit = event(0.2)
+        hit["rate_limit_info"].update(status="rejected", rateLimitType="five_hour")
+        self.fake([hit, RESULT])
+        self.assertEqual(json.loads(self.run_usage("--json").stdout)["limited"], ["five_hour"])
+
+    def test_a_window_it_cant_read_is_skipped(self):
+        odd = event(0.34)
+        odd["rate_limit_info"]["unifiedWindows"]["opus"] = {"utilization": "n/a", "status": "allowed"}
+        self.fake([odd, RESULT])
+        result = self.run_usage("--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        reading = json.loads(result.stdout)
+        self.assertEqual(sorted(reading["windows"]), ["seven_day"])
+        self.assertGreaterEqual(reading["ageMinutes"], 0)
+
     def test_an_answer_with_no_weekly_window_is_no_reading(self):
         self.fake([{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {}}}, RESULT])
         result = self.run_usage()

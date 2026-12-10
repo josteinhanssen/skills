@@ -22,10 +22,11 @@ is and why there's no new one. After that there is no reading, and the exit is 4
 starts no new ticket and raises an open question, and a deliver run stops. A saved reading from
 before its window reset is never used.
 
-Prints `<percent>% of the weekly limit used, resets <time> (read <age>)`, with `at its limit` when
-the window's status is `rejected`. With --json: {"weekly": 34, "resetsAt": ..., "readAt": ...,
-"status": "allowed", "windows": {...}, "ageMinutes": 0, "stale": false}, plus "error" on a stale
-reading. Exit 0 with a reading, 4 without one.
+Prints `<percent>% of the weekly limit used, resets <time> (read <age>)`, and names any window at
+its limit (status `rejected`, such as `five_hour`) after `at its limit:`. With --json: {"weekly": 34,
+"resetsAt": ..., "readAt": ..., "status": "allowed", "limited": [], "windows": {...}, "ageMinutes": 0,
+"stale": false}, plus "error" on a stale reading. `claude` is given 60 s (`DELIVER_USAGE_TIMEOUT`),
+less than the two minutes a tool call gets. Exit 0 with a reading, 4 without one.
 """
 from __future__ import annotations
 
@@ -43,7 +44,8 @@ from pathlib import Path
 # with the machine's own login rather than the session's.
 KEPT_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR")
 STALE_AFTER = timedelta(hours=2)
-TIMEOUT_SECONDS = 120
+# Under the 2 minutes a tool call gets, so a hung `claude` still leaves time for the fallback.
+TIMEOUT_SECONDS = float(os.environ.get("DELIVER_USAGE_TIMEOUT") or 60)
 PROMPT = "Reply with the word ok."
 NO_READING_EXIT = 4
 
@@ -80,15 +82,19 @@ def reading_from(event: dict, read_at: datetime) -> dict | None:
     """The reading in a `rate_limit_event`'s `rate_limit_info`, or None when it has no weekly window."""
     windows = {}
     for name, window in (event.get("unifiedWindows") or {}).items():
-        if not isinstance(window, dict) or window.get("utilization") is None:
+        try:
+            percent = round(float(window["utilization"]) * 100, 1)
+        except (TypeError, KeyError, ValueError):
             continue
-        windows[name] = {"percent": round(float(window["utilization"]) * 100, 1),
-                         "resetsAt": from_epoch(window.get("resetsAt")), "status": window.get("status")}
+        windows[name] = {"percent": percent, "resetsAt": from_epoch(window.get("resetsAt")), "status": window.get("status")}
     weekly = windows.get("seven_day")
     if not weekly or not weekly["resetsAt"]:
         return None
+    limited = sorted(name for name, window in windows.items() if window["status"] == "rejected")
+    if event.get("status") == "rejected" and event.get("rateLimitType") and event["rateLimitType"] not in limited:
+        limited.append(str(event["rateLimitType"]))
     return {"weekly": weekly["percent"], "resetsAt": weekly["resetsAt"], "status": weekly["status"],
-            "windows": windows, "readAt": stamp(read_at)}
+            "limited": limited, "windows": windows, "readAt": stamp(read_at)}
 
 
 def ask_claude() -> tuple[dict | None, str]:
@@ -102,7 +108,7 @@ def ask_claude() -> tuple[dict | None, str]:
             done = subprocess.run(command(executable), input=PROMPT, capture_output=True, text=True, cwd=folder,
                                   env=env, timeout=TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
-            return None, f"`claude` gave no answer within {TIMEOUT_SECONDS} s"
+            return None, f"`claude` gave no answer within {TIMEOUT_SECONDS:g} s"
         except OSError as error:
             return None, f"`claude` couldn't be started ({error})"
     event, failure = None, None
@@ -194,7 +200,7 @@ def main() -> None:
         message = f"no usage reading{since}: {why}"
         print(json.dumps({"error": message}) if args.json else message)
         sys.exit(NO_READING_EXIT)
-    age = age_of(reading, now)
+    age = max(age_of(reading, now_utc()), timedelta(0))
     out = dict(reading, ageMinutes=int(age.total_seconds() // 60), stale=bool(why))
     if why:
         out["error"] = why
@@ -202,8 +208,8 @@ def main() -> None:
         print(json.dumps(out))
         return
     line = f"{reading['weekly']:g}% of the weekly limit used, resets {local(reading['resetsAt'])} (read {ago(age)})"
-    if reading.get("status") == "rejected":
-        line += ", at its limit"
+    if reading.get("limited"):
+        line += f", at its limit: {', '.join(reading['limited'])}"
     if why:
         line += f"; no newer reading: {why}"
     print(line)

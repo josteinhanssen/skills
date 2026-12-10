@@ -647,7 +647,7 @@ def read_usage() -> dict:
     """deliver's `usage.py --json`: the weekly reading from this machine's own `claude`, or {"error": ...}."""
     script = Path(os.environ.get("PURSUE_USAGE") or DELIVER_SCRIPTS / "usage.py")
     try:
-        done = subprocess.run([sys.executable, str(script), "--json"], capture_output=True, text=True, timeout=300)
+        done = subprocess.run([sys.executable, str(script), "--json"], capture_output=True, text=True, timeout=90)
     except (OSError, subprocess.TimeoutExpired) as error:
         return {"error": f"{script} couldn't run ({error})"}
     try:
@@ -672,9 +672,13 @@ def cmd_cap(args) -> None:
         reading = read_usage()
         if "error" in reading and "weekly" not in reading:
             retry = now + timedelta(minutes=30)
+            wait = active_wait(goal, now)
             log_event(slug, "No usage reading")
-            print(f"{reading['error']}. Start no new ticket: run `goal.py wait --cap --until {stamp(retry)} --reason "
-                  f"'no usage reading'`, and unless an open question already asks it, raise one (kind action, "
+            if wait and wait.get("cap") and parse_time(wait["until"]) >= retry:
+                todo = f"Start no new ticket, and keep the wait until {stamp(parse_time(wait['until']))} ({wait['reason']})"
+            else:
+                todo = f"Start no new ticket: run `goal.py wait --cap --until {stamp(retry)} --reason 'no usage reading'`"
+            print(f"{reading['error']}. {todo}. Unless an open question already asks it, raise one (kind action, "
                   f"`--blocks ''`) for the user to check this machine's `claude` login.")
             sys.exit(4)
         weekly, resets, read_at = float(reading["weekly"]), reading["resetsAt"], stamp(parse_time(reading["readAt"]))
@@ -970,7 +974,7 @@ def stop_decision(hook: dict) -> str | None:
     if wait:
         flying = in_flight(goal)
         if wait.get("cap") and flying and not running:
-            return (f"Goal {slug} waits for the daily cap, which stops only new tickets: batches {', '.join(flying)} are in "
+            return (f"Goal {slug} waits ({wait['reason']}), which stops only new tickets: batches {', '.join(flying)} are in "
                     f"flight and nothing of them is running. Carry them on through review and delivery (reference/goal.md, "
                     f"Usage), or end your turn again if they are waiting for something that will notify you.")
         return None
