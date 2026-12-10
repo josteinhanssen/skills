@@ -2,8 +2,9 @@
 """Save a sub-agent's final message to a file, straight from its transcript.
 
 Usage:
-  save-report.py --agent <agent id> --out <path> [--heading "<prefix>"] [--section "<heading>"] [--session-dir <dir>]
-  save-report.py --run <workflow run id> --label <label> --out <path> [--heading "<prefix>"] [--section "<heading>"]
+  save-report.py --agent <agent id> --out <path> [--heading "<prefix>"] [--section "<heading>"] [--reviewed-by] [--session-dir <dir>]
+  save-report.py --run <workflow run id> --label <label> --out <path> [--heading "<prefix>"] [--section "<heading>"] [--reviewed-by]
+  save-report.py --file <report> --out <path> [--heading "<prefix>"] [--section "<heading>"] [--reviewed-by]
 
 The final reviewers return their findings as their last message, because the harness refuses
 report files written by sub-agents. Copying that message into `findings-*.md` with a Write would
@@ -26,12 +27,24 @@ With --section, such as "## Added tickets", only that section of the message is 
 line and everything after it up to the next heading of the same or a higher level. Headings inside
 code fences don't count. Exit 1 when the message has no such section; for an agent that writes the
 section only when it has something in it, that means it had nothing.
+
+With --reviewed-by, a review's report records the model that reviewed (ADR 0011): a line
+`Reviewed by: <model>` goes under the report's first line, with the model id of the agent's last
+message, unless the report already has a `Reviewed by:` line. A report from the second model has
+one, which `codex.py` wrote with the second model's id, so its Haiku wrapper's id never lands there.
+The line it saved is printed.
+
+With --file, the report comes from that file instead of a transcript: the report `codex.py review
+--out` saved, so a second-model review is saved from what Codex wrote, not from the wrapper's copy
+of it. --heading then checks that the file starts with that prefix, and --reviewed-by needs the
+file's own `Reviewed by:` line, since no transcript names a model.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -69,6 +82,26 @@ def agent_of_run(run: str, label: str) -> tuple[str, Path]:
     if len(done) > 1:
         sys.exit(f"run {run} has {len(done)} finished agents labelled {label!r}; pass --agent with one of their ids")
     return done[0]["agentId"], run_dir / f"agent-{done[0]['agentId']}.jsonl"
+
+
+def last_model(path: Path) -> str | None:
+    """The model id of the agent's last assistant message, such as `claude-opus-5-5`."""
+    model = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if entry.get("type") == "assistant" and isinstance(entry.get("message"), dict):
+            model = entry["message"].get("model") or model
+    return model
+
+
+def with_reviewed_by(text: str, model: str) -> str:
+    """The report with `Reviewed by: <model>` under its first line, set off by blank lines."""
+    lines = text.splitlines()
+    rest = lines[1:]
+    return "\n".join([lines[0], "", f"Reviewed by: {model}"] + ([""] if rest and rest[0].strip() else []) + rest)
 
 
 def reports(path: Path) -> tuple[list[str], list[str]]:
@@ -124,47 +157,83 @@ def section(text: str, heading: str) -> str | None:
     return "\n".join(found).rstrip() if found else None
 
 
+def read_transcript(transcript: Path, heading: str | None) -> str | None:
+    """The agent's report: its last hand-back, else its last message with text; with heading, the last starting with it."""
+    for candidates in reports(transcript):
+        if heading:
+            candidates = [m for m in candidates if m.lstrip().startswith(heading)]
+        if candidates:
+            return candidates[-1]
+    return None
+
+
+def read_file(path: Path, heading: str | None) -> str:
+    try:
+        text = path.read_text(encoding="utf-8").strip("\n")
+    except FileNotFoundError:
+        sys.exit(f"no report at {path}")
+    if not text.strip() or (heading and not text.lstrip().startswith(heading)):
+        sys.exit(f"{path} holds no report{f' starting with {heading!r}' if heading else ''}; nothing saved")
+    return text
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--agent")
     parser.add_argument("--run")
     parser.add_argument("--label")
+    parser.add_argument("--file", help="read the report from this file, such as the one `codex.py review --out` saved")
     parser.add_argument("--out", required=True)
     parser.add_argument("--heading", help="save the last message that starts with this text")
     parser.add_argument("--section", help="save only the section of the message under this heading, e.g. '## Added tickets'")
+    parser.add_argument("--reviewed-by", action="store_true",
+                        help="add a `Reviewed by: <model>` line under the first line, unless the report has one")
     parser.add_argument("--session-dir")
     args = parser.parse_args()
-    if bool(args.agent) == bool(args.run) or bool(args.run) != bool(args.label):
-        parser.error("give --agent, or --run with --label")
+    if sum(map(bool, (args.agent, args.run, args.file))) != 1 or bool(args.run) != bool(args.label):
+        parser.error("give --agent, --run with --label, or --file")
     if args.section is not None and not args.section.strip().startswith("#"):
         parser.error("--section takes a Markdown heading, such as '## Added tickets'")
-    if args.run:
-        args.agent, transcript = agent_of_run(args.run, args.label)
-        print(f"agent {args.agent}")
+    transcript = None
+    if args.file:
+        source = f"the report in {args.file}"
+        text = read_file(Path(args.file), args.heading)
     else:
-        transcript = find_transcript(args.agent, args.session_dir)
-    if not transcript or not transcript.is_file():
-        sys.exit(f"no transcript for agent {args.agent} under ~/.claude/projects/ (pass --session-dir)")
-    text = None
-    for candidates in reports(transcript):
-        if args.heading:
-            candidates = [m for m in candidates if m.lstrip().startswith(args.heading)]
-        if candidates:
-            text = candidates[-1]
-            break
-    if text is None:
-        wanted = f"starting with {args.heading!r}" if args.heading else "with text"
-        sys.exit(f"agent {args.agent} has no hand-back or message {wanted} ({transcript})")
+        if args.run:
+            args.agent, transcript = agent_of_run(args.run, args.label)
+            print(f"agent {args.agent}")
+        else:
+            transcript = find_transcript(args.agent, args.session_dir)
+        if not transcript or not transcript.is_file():
+            sys.exit(f"no transcript for agent {args.agent} under ~/.claude/projects/ (pass --session-dir)")
+        source = f"agent {args.agent}"
+        text = read_transcript(transcript, args.heading)
+        if text is None:
+            wanted = f"starting with {args.heading!r}" if args.heading else "with text"
+            sys.exit(f"agent {args.agent} has no hand-back or message {wanted} ({transcript})")
     if args.section:
         text = section(text, args.section)
         if text is None:
-            sys.exit(f"agent {args.agent}'s report has no {args.section.strip()!r} section; nothing saved")
+            sys.exit(f"{source} has no {args.section.strip()!r} section; nothing saved")
+    reviewed_by = None
+    if args.reviewed_by:
+        found = re.search(r"^Reviewed by:.*$", text, re.MULTILINE)
+        if found:
+            reviewed_by = found.group(0)
+        else:
+            model = last_model(transcript) if transcript else None
+            if not model:
+                sys.exit(f"{source} has no `Reviewed by:` line and no transcript names its model; nothing saved")
+            text = with_reviewed_by(text, model)
+            reviewed_by = f"Reviewed by: {model}"
     out = Path(args.out)
     replaced = " (replaced the existing file)" if out.exists() else ""
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text + "\n", encoding="utf-8")
     first = text.splitlines()[0][:100]
     print(f"saved {out}{replaced}: {len(text.split())} words; first line: {first}")
+    if reviewed_by:
+        print(reviewed_by)
 
 
 if __name__ == "__main__":

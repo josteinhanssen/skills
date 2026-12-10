@@ -7,7 +7,8 @@ Usage:
   cost.py --summary-header
 
 Rows: per ticket "implement" (tickets[id].agent) and, for batches before ADR 0002, "ticket review" (tickets[id].reviewer);
-batch "final review" (batch.reviewers plus batch.confirm); "fix" (batch.fixer); "tracker" (batch.clerks); each id key may hold
+batch "final review" (batch.reviewers plus batch.confirm); "spot check" (batch.spotCheck); "fix" (batch.fixer); "tracker"
+(batch.clerks); each id key may hold
 one id, a list or a map of role to id. An id is an agent id or a workflow run id (`wf_...`), which
 stands for every agent in that run (tickets[id].runs holds a ticket's runs);
 "orchestrate" (the orchestrator's own transcript, sliced to [batch.startedAt, batch.closedAt or
@@ -37,18 +38,26 @@ batch.reviewers' runs (the `correctness` id in batches before workflows), contin
 confirm passes not. ADR 0004 watches it against the batch bound.
 
 --summary-row prints one markdown row for `.deliver/costs.md`:
-  | <YYYY-MM-DD> | <slug> | <tickets> | <weighted total, M> | <weighted per ticket, M> | <opus-eq per ticket, M> | <weekly % per ticket or n/a> | <follow-ups per ticket or n/a> |
+  | <YYYY-MM-DD> | <slug> | <tickets> | <weighted total, M> | <weighted per ticket, M> | <opus-eq per ticket, M> | <weekly % per ticket or n/a> | <follow-ups per ticket or n/a> | <Codex weekly % per ticket or n/a> | <findings by model> |
 Tickets counts the state's tickets except those still `queued`, which a later batch builds, and those `moved` to another lane; every
 per-ticket figure divides by it. The slug cell names every role that ran off its default model or
 effort (`ate-488-b6 (implementer sonnet medium)`), from `workflow.py settings` run in this
-directory, so a row is averaged only with rows that ran the same settings.
+directory, so a row is averaged only with rows that ran the same settings. It also names the model
+that did each review the batch recorded in batch.reviewedBy (ADR 0011), which a batch records only
+while the second model's switch is on: `ate-488-b7 (reviews: correctness gpt-6.2-astra, quality
+claude-opus-5-5)`. A Codex review's tokens aren't in any transcript here, so its row counts only
+its Haiku wrapper's.
 Weekly % per ticket is (batch.weeklyAtEnd - batch.weeklyAtStart) / tickets, falling back to the
 latest ticket's weeklyAtEnd when the batch has none; "n/a" without a start and an end. Plan usage
 reads in whole percents, so per-ticket readings rarely move; the batch-level end is the one that counts.
 The reading covers every session on the account over those days, not this batch alone, and the
 header says so. Follow-ups per ticket counts the ids in batch.followUps and batch.needsYou once
 each, since a batch may record a needs-you follow-up in either or both, and divides by tickets;
-"n/a" when the batch has no followUps key. --summary-header prints that row's header and needs no batch (combine with
+"n/a" when the batch has no followUps key. Codex weekly % per ticket is (batch.codexWeeklyAtEnd -
+batch.codexWeeklyAtStart) / tickets, the second model's own meter, "n/a" without both. Findings by
+model is `findings.py`'s tally of the batch's findings files against the fixer's verdicts:
+`gpt-6.2-astra 12 (9 fixed, 2 disputed, 1 too big)`, or `none` when no findings file names a model.
+--summary-header prints that row's header and needs no batch (combine with
 --summary-row for a ready-to-append block; alone, it prints the header to start the file with or
 to replace an older header with, since rows written before a column existed show it blank).
 """
@@ -61,6 +70,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import findings
 from workflow import PROFILE, changed, effective, find_run_dir, run_agents
 
 WEIGHTS = {"input": 1.0, "cache_read": 0.1, "cache_write": 2.0, "output": 5.0}
@@ -179,6 +189,7 @@ def build_mapping(state: dict, runs: dict[str, list[str]] | None = None) -> dict
     batch = state.get("batch", {})
     claim(batch.get("reviewers"), "(batch) final review")
     claim(batch.get("confirm"), "(batch) final review")
+    claim(batch.get("spotCheck"), "(batch) spot check")
     claim(batch.get("fixer"), "(batch) fix")
     claim(batch.get("clerks"), "(batch) tracker")
     return mapping
@@ -203,7 +214,7 @@ def row_order(state: dict, extra_rows: list[str]) -> list[str]:
     for tid in state.get("tickets", {}):
         order.append(f"{tid} implement")
         order.append(f"{tid} ticket review")
-    order += ["(batch) final review", "(batch) fix", "(batch) tracker", "(batch) orchestrate"]
+    order += ["(batch) final review", "(batch) spot check", "(batch) fix", "(batch) tracker", "(batch) orchestrate"]
     order += sorted(extra_rows)
     return order
 
@@ -211,16 +222,20 @@ def row_order(state: dict, extra_rows: list[str]) -> list[str]:
 def summary_header() -> str:
     header = (
         "| Date | Slug | Tickets | Weighted (M) | Weighted/ticket (M) | Opus-eq/ticket (M) "
-        "| Weekly %/ticket during batch (all sessions) | Follow-ups/ticket |"
+        "| Weekly %/ticket during batch (all sessions) | Follow-ups/ticket | Codex weekly %/ticket | Findings by model |"
     )
-    sep = "|---|---|---|---|---|---|---|---|"
+    sep = "|---|---|---|---|---|---|---|---|---|---|"
     return f"{header}\n{sep}"
 
 
 def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], state_path: Path) -> str:
     batch = state.get("batch", {})
     slug = batch.get("slug", batch_slug)
-    moved = changed(effective(Path(".claude/agents"), Path(PROFILE), state_path, slug))
+    notes = changed(effective(Path(".claude/agents"), Path(PROFILE), state_path, slug))
+    reviewed = batch.get("reviewedBy") or {}
+    if isinstance(reviewed, dict) and reviewed:
+        reviews = "reviews: " + ", ".join(f"{label} {model}" for label, model in reviewed.items())
+        notes = f"{notes}; {reviews}" if notes else reviews
     tickets = state.get("tickets", {})
     n = sum(1 for entry in tickets.values() if entry.get("phase") not in ("queued", "moved"))
     weighted_total = sum(weighted(t) for t in rows_totals.values())
@@ -247,9 +262,14 @@ def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], stat
     else:
         follow_ups_per_ticket = "n/a"
 
+    codex_start, codex_end = batch.get("codexWeeklyAtStart"), batch.get("codexWeeklyAtEnd")
+    codex_pct = f"{(codex_end - codex_start) / n:.2f}%" if n and codex_start is not None and codex_end is not None else "n/a"
+    by_model = findings.cell(findings.batch_tally(state, slug))
+
     return (
-        f"| {date} | {slug}{f' ({moved})' if moved else ''} | {n} | {weighted_m:.2f} | "
-        f"{weighted_per_ticket_m:.2f} | {opus_per_ticket_m:.2f} | {weekly_pct} | {follow_ups_per_ticket} |"
+        f"| {date} | {slug}{f' ({notes})' if notes else ''} | {n} | {weighted_m:.2f} | "
+        f"{weighted_per_ticket_m:.2f} | {opus_per_ticket_m:.2f} | {weekly_pct} | {follow_ups_per_ticket} | "
+        f"{codex_pct} | {by_model} |"
     )
 
 

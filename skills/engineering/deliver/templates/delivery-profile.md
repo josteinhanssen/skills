@@ -92,8 +92,9 @@ The model and effort each role runs on in this workspace. `default` keeps the ro
 | quick-implementer | default | default |
 | stand-in-reviewer | default | default |
 | goal-planner | default | default |
+| review-wrapper | default | default |
 
-The last three are the goal roles, which only a goal session (`/pursue`) spawns; leave them out where pursue isn't set up.
+Quick-implementer, stand-in-reviewer and goal-planner are the goal roles, which only a goal session (`/pursue`) spawns; leave them out where pursue isn't set up. The review wrapper runs each review on the second model while the machine's switch is on (`scripts/codex.py status`); its default comes from the skill's `templates/second-model/review-wrapper.md`, as no agent file holds it.
 
 ## Goals
 

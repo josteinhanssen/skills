@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["reviewed_head", "findings", "follow_ups", "refactors_left", "carry_list", "verified", "added_tickets"],
+  "properties": {
+    "reviewed_head": {
+      "type": "string",
+      "description": "The full sha of the head reviewed; with several repositories, `<repo> <sha>` each, comma-separated."
+    },
+    "findings": {
+      "type": "array",
+      "description": "Every Blocking, Should-fix and Nit finding, most severe first.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "location", "defect", "fix", "outside_batch"],
+        "properties": {
+          "severity": {"type": "string", "enum": ["Blocking", "Should-fix", "Nit"]},
+          "location": {"type": "string", "description": "<repo>/<file>:<line>"},
+          "defect": {"type": "string", "description": "What is wrong, and for the quality role the bar item it breaks."},
+          "fix": {"type": "string", "description": "What resolves it."},
+          "outside_batch": {"type": "boolean", "description": "True when the defect sits in code the batch didn't change."}
+        }
+      }
+    },
+    "follow_ups": {
+      "type": "array",
+      "description": "Out-of-scope defects, and defects only a person can fix or decide.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["location", "defect", "why", "needs_you"],
+        "properties": {
+          "location": {"type": "string", "description": "<repo>/<file>:<line>"},
+          "defect": {"type": "string"},
+          "why": {"type": "string", "description": "Why it is out of scope, or why it needs a person."},
+          "needs_you": {"type": "boolean", "description": "True when only a person can fix or decide it."}
+        }
+      }
+    },
+    "refactors_left": {
+      "type": "array",
+      "description": "The quality role's in-scope refactors that get no ticket, one line each; empty for other roles.",
+      "items": {"type": "string"}
+    },
+    "carry_list": {
+      "type": "array",
+      "description": "A ruling on each carry-list item the role rules on; empty when the brief has no carry list.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "ruling"],
+        "properties": {
+          "item": {"type": "string", "description": "The item's number."},
+          "ruling": {"type": "string", "description": "resolved in <sha> / <heading> <n> / added: <title> / Follow-up <n> / dropped: <why> / quality's or correctness's"}
+        }
+      }
+    },
+    "verified": {
+      "type": "string",
+      "description": "What you ran or read in full, and what you couldn't check."
+    },
+    "added_tickets": {
+      "type": "array",
+      "description": "Drafts for in-scope work too big for the fix round, written in full.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "draft"],
+        "properties": {
+          "title": {"type": "string"},
+          "draft": {"type": "string", "description": "The draft in full, as the role describes it."}
+        }
+      }
+    }
+  }
+}
