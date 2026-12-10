@@ -173,7 +173,7 @@ The model that reviews: a model family other than Claude's, reached through the 
 _Avoid_: outside model, cross-model review, Codex (the tool, not the role)
 
 **Spot check**:
-A review by Claude of a batch the second model has already reviewed, run when the user asks for one, to compare what each model finds. It reports to the user and changes nothing on the batch.
+A review by Claude of work the second model has already reviewed, a batch or a change `/code-review` reviewed, run when the user asks for one, to compare what each model finds. It reports to the user and changes nothing.
 _Avoid_: shadow review, second opinion
 
 ## Roles

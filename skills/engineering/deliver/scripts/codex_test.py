@@ -47,7 +47,8 @@ out = Path(args[args.index("-o") + 1])
 with open(os.environ["FAKE_CODEX_LOG"], "a") as log:
     root = args[args.index("-C") + 1]
     log.write(json.dumps({"args": args, "root": root, "rootExists": os.path.isdir(root), "prompt": prompt,
-                          "profile": os.environ.get("DELIVER_PROFILE"), "home": str(home), "pid": os.getpid()}) + "\n")
+                          "profile": os.environ.get("DELIVER_PROFILE"), "home": str(home), "pid": os.getpid(),
+                          "optionalLocks": os.environ.get("GIT_OPTIONAL_LOCKS")}) + "\n")
 thread = str(uuid.uuid4())
 print(json.dumps({"type": "thread.started", "thread_id": thread}), flush=True)
 print(json.dumps({"type": "turn.started"}), flush=True)
@@ -402,6 +403,83 @@ class SecondModelTest(unittest.TestCase):
         self.assertNotEqual(self.exec_calls()[0]["root"], str(claudes))
         self.assertTrue(claudes.exists())
         self.assertIn(str(claudes), git("worktree", "list", cwd=self.repo))
+
+    # A review from a role file (the code-review skill's axes)
+
+    def axis_review(self, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        role = self.root / "axes" / "spec.md"
+        role.parent.mkdir(exist_ok=True)
+        role.write_text("---\nname: spec\n---\nYou review one change on the **Spec** axis.\n")
+        return self.codex("review", "--role-file", str(role), "--heading", "## Spec", "--label", "spec", "--slug", "api",
+                          "--brief", str(self.brief), "--runs", str(self.root / "review" / "runs"), *extra,
+                          "--wait", "30", env=env)
+
+    def test_a_role_file_review_reads_a_worktree_read_only_and_saves_its_report(self):
+        self.switch_on()
+        out = self.root / "review" / "spec-codex.md"
+        review = self.axis_review("--worktree", str(self.repo), self.head, "--out", str(out))
+        self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
+        lines = review.stdout.splitlines()
+        self.assertEqual(lines[0], "## Spec")
+        self.assertTrue(lines[2].startswith("Reviewed by: gpt-6.2-astra; Codex CLI 0.175.0"), lines[2])
+        self.assertIn("### Blocking\n1. api/src/a.py:3: The lock is taken after the read. Fix: Take it before.", review.stdout)
+        self.assertIn("### Should-fix\nnone", review.stdout)
+        self.assertIn("### Nit\n1. api/src/b.py:9: A misleading name (outside the change). Fix: Rename it.", review.stdout)
+        self.assertNotIn("Follow-up", review.stdout, "an empty follow-up section is left out")
+        self.assertNotIn("Carry list", review.stdout)
+        self.assertTrue(review.stdout.rstrip().endswith("### Verified\nRead the whole diff."))
+        self.assertEqual(out.read_text(), review.stdout)
+        call = self.exec_calls()[0]
+        self.assertRegex(call["root"], re.escape(str(self.root / "review" / "runs")) + r"/spec-[0-9a-f]{10}/worktree-1-api$")
+        self.assertTrue(call["rootExists"])
+        self.assertEqual(call["args"][call["args"].index("-s") + 1], "read-only")
+        self.assertNotIn("--add-dir", call["args"])
+        self.assertEqual(call["optionalLocks"], "0")
+        self.assertIsNone(call["profile"])
+        self.assertIn(f"**You read a worktree the script made: `{call['root']}` for `{self.repo}` at `{self.head}`.**",
+                      call["prompt"])
+        self.assertIn("# The role\n\nYou review one change on the **Spec** axis.\n\n# Your brief", call["prompt"])
+        self.assertNotIn("name: spec", call["prompt"])
+        self.assertFalse(Path(call["root"]).exists())
+        self.assertEqual(git("worktree", "list", "--porcelain", cwd=self.repo).count("worktree "), 1)
+
+    def test_a_role_file_review_codex_cannot_do_saves_nothing(self):
+        self.switch_on()
+        out = self.root / "review" / "spec-codex.md"
+        review = self.axis_review("--worktree", str(self.repo), self.head, "--out", str(out), env={"FAKE_CODEX_MODE": "limit"})
+        self.assertEqual(review.returncode, 4)
+        self.assertTrue(review.stdout.startswith("SECOND MODEL UNAVAILABLE: Codex is at its usage limit"))
+        self.assertFalse(out.exists(), "a spot check finds no Codex report for a review Codex didn't do")
+
+    def test_a_review_needs_its_worktrees_and_a_role_file_its_heading(self):
+        self.switch_on()
+        no_place = self.axis_review()
+        self.assertNotEqual(no_place.returncode, 0)
+        self.assertIn("needs a --worktree", no_place.stderr)
+        no_heading = self.codex("review", "--role-file", str(self.brief), "--label", "x", "--slug", "api", "--brief",
+                                str(self.brief), "--runs", str(self.root / "runs"), "--worktree", str(self.repo), self.head)
+        self.assertIn("needs the --heading", no_heading.stderr)
+        self.assertEqual(self.exec_calls(), [])
+
+    def test_a_deliver_reviews_run_key_is_the_one_main_gave_it(self):
+        self.switch_on()
+        self.assertEqual(self.review().returncode, 0)
+        sys.path.insert(0, str(HERE))
+        import codex
+        brief = self.brief.read_text()
+        key = codex.digest("deliver-correctness-reviewer", "correctness", brief, json.dumps([[str(self.repo), self.head]]),
+                           "gpt-6.2-astra", "high")
+        self.assertTrue((self.runs / f"correctness-{key}").is_dir(), "a review already running keeps its run across the install")
+
+    def test_available_says_who_reviews_now(self):
+        off = self.codex("available")
+        self.assertEqual((off.returncode, off.stdout.strip()), (1, "Claude: the switch is off"))
+        self.switch_on()
+        on = self.codex("available")
+        self.assertEqual((on.returncode, on.stdout.strip()), (0, "second model"))
+        (self.home / "auth.json").unlink()
+        gone = self.codex("available")
+        self.assertEqual((gone.returncode, gone.stdout.strip()), (1, "Claude: no Codex home is signed in (`codex login status`)"))
 
     # Rendering the workflow
 
