@@ -4,7 +4,7 @@
 
 ## Start
 
-`/assist`, or the user telling a restarted session to carry on. The assistant runs in the desktop app's Code tab on the devbox: the app's tools read plan usage and turn Remote Control on. In a terminal session the brief can't price the assistant's spend, and the daily cap never applies.
+`/assist`, or the user telling a restarted session to carry on. The assistant runs in the desktop app's Code tab on the devbox: the app's tools turn Remote Control on. Plan usage, Slack and Linear come from the devbox itself, so they work in a terminal session too, and while the user's Mac sleeps (ADR 0010).
 
 1. `AGENDA config`. When `exists` is false, run `reference/setup.md` first, then come back here.
 2. `AGENDA claim`. If it refuses because another assistant session still runs, tell the user which session holds the agenda and ask whether to take it over. Run `AGENDA claim --force` only on a yes. The old session stops itself at its next beat.

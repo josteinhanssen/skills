@@ -359,7 +359,7 @@ test('Know says why the Linear issues couldn\'t be read', async ($, on) => {
   await $.command.run(command('assist-view'))
   const ui = await $.ui.mount({ ...WIDE_PANE, surface: 'desktop' })
   await seen.clock.advance(30_000)
-  expect(await ui.find({ type: 'Text', text: /Linear issues couldn't be read: claude.ai Linear is not connected/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Linear issues couldn't be read: plugin:linear:linear is not connected/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -394,8 +394,8 @@ test('Context reads the Linear issue into the card, with no agenda change or mod
   await ui.press({ key: 'show-12' })
   await ui.press({ key: 'card-context' })
   expect(contextCalls(seen).map(call => [call.server, call.tool, call.args.id ?? call.args.issueId])).toEqual([
-    ['claude.ai Linear', 'get_issue', 'OPS-142'],
-    ['claude.ai Linear', 'list_comments', 'OPS-142'],
+    ['plugin:linear:linear', 'get_issue', 'OPS-142'],
+    ['plugin:linear:linear', 'list_comments', 'OPS-142'],
   ])
   const shown = await ui.find({ type: 'Markdown' })
   const text = String((shown?.props as { text?: string } | undefined)?.text)
@@ -421,7 +421,7 @@ test('Context reads a Slack thread, its people by name', async ($, on) => {
   await ui.press({ key: 'show-11' })
   await ui.press({ key: 'card-context' })
   expect(contextCalls(seen).map(call => [call.server, call.args.channel_id, call.args.message_ts])).toEqual([
-    ['claude.ai Slack', 'C01', '1.1'],
+    ['plugin:slack:slack', 'C01', '1.1'],
   ])
   const shown = await ui.find({ type: 'Markdown' })
   expect((shown?.props as { text?: string } | undefined)?.text).toBe('**Kari**\n> @Ola can the allowlist go in today?')
@@ -446,7 +446,7 @@ test('Context says why when the connector can\'t be read here, and isn\'t offere
   expect(await ui.find({ key: 'card-context' })).toBeUndefined()
   await ui.press({ key: 'show-12' })
   await ui.press({ key: 'card-context' })
-  expect(await ui.find({ type: 'Text', text: 'Linear couldn\'t be read here: claude.ai Linear is not connected' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Linear couldn\'t be read here: plugin:linear:linear is not connected' })).toBeDefined()
   await ui.unmount()
 })
 

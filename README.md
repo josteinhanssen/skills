@@ -158,6 +158,14 @@ The models and efforts above are the defaults, set in each role agent's frontmat
 
 Setup copies the role agents into each workspace, so a skill update doesn't reach them on its own. Every run starts with `scripts/agents.py check`, which compares them with the installed templates, and `update` rewrites the ones that differ and keeps each one's Profile section. Three MemoryPage batches ran the ADR 0004 playbook with the agents from before it, and none of their implementers fixed anything in passing.
 
+### Slack, Linear and usage from the devbox
+
+ADR [0010](docs/adr/0010-slack-linear-and-usage-from-the-devbox.md) keeps sessions on the devbox working while the user's Mac sleeps. The desktop app passes a devbox session its connectors, and every call to them goes through the Mac, so at night they fail after 35 seconds. A night test showed MCP servers that run on the devbox answering normally.
+
+- **Slack and Linear** come from the official plugins' servers on the devbox (`plugin:slack:slack`, `plugin:linear:linear`), signed in once there. The app's Slack and Linear connectors are hidden from devbox sessions with deny rules in `~/.claude/settings.json` (deliver's setup, Slack and Linear on the devbox). The tools keep their names, so deliver finds the tracker's by name.
+- **Plan usage** comes from the devbox's own `claude` (`scripts/usage.py`), in goal sessions, deliver runs and the assistant's morning brief.
+- **Anything else that needs the Mac** becomes an open question in a goal session while the user is away, never a wait.
+
 ### Reviews on a second model
 
 ADR [0011](docs/adr/0011-reviews-on-a-second-model.md) moves every review to Codex, on the user's ChatGPT subscription, while Claude orchestrates, implements and fixes. Reviews were about a sixth of a week's Claude limit, and a reviewer from the writer's own model family shares its blind spots. It is built switched off: until the user signs in and turns the machine's switch on, every review runs on Claude as above.

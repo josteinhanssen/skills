@@ -23,7 +23,7 @@ import {
   sourceLabel,
   todayOf,
 } from './agenda'
-import { type Call, CONNECTORS, contextText, readingOf } from './context'
+import { type Call, SERVERS, contextText, readingOf } from './context'
 import { type Presses, drawBand, drawPane, drawUnread, drawWidget } from './draw'
 import { jotArgs, mayHoldTime, readJot } from './jot'
 
@@ -315,7 +315,7 @@ async function readContext($: Engine, item: Item): Promise<void> {
 // --- Linear issues -----------------------------------------------------------------------------------------------------
 
 const LIST_ISSUES: Call = {
-  server: CONNECTORS.linear,
+  server: SERVERS.linear,
   tool: 'list_issues',
   args: { assignee: 'me', state: 'started', fields: ['id', 'title', 'url'], limit: ISSUES_SHOWN },
 }
