@@ -97,7 +97,7 @@ class TallyTest(unittest.TestCase):
         report = ("`findings-correctness.md` Blocking 1: fixed in 1a2b3c4\n"
                   "**correctness Should-fix 1-2**: disputed: the caller checks it\n"
                   "- quality Nit 1 and 2: too big: a module of its own\n")
-        self.assertEqual(findings.verdicts(report, known=["correctness", "quality"]), {
+        self.assertEqual(findings.verdicts(report, batch_keys=["correctness", "quality"]), {
             ("correctness", "Blocking", 1): "fixed", ("correctness", "Should-fix", 1): "disputed",
             ("correctness", "Should-fix", 2): "disputed", ("quality", "Nit", 1): "too big", ("quality", "Nit", 2): "too big"})
 
@@ -117,7 +117,7 @@ class TallyTest(unittest.TestCase):
     def test_several_files_share_a_verdict_and_parentheses_are_skipped(self):
         report = ("- correctness Blocking 1 (carry 9); quality Nit 2 (carry 8) / Should-fix 1 / checks Blocking 1: fixed in c595b02\n"
                   "- correctness Should-fix 1, 2: too big: a module of its own\n")
-        self.assertEqual(findings.verdicts(report, known=["correctness", "quality", "checks"]), {
+        self.assertEqual(findings.verdicts(report, batch_keys=["correctness", "quality", "checks"]), {
             ("correctness", "Blocking", 1): "fixed", ("quality", "Nit", 2): "fixed", ("quality", "Should-fix", 1): "fixed",
             ("checks", "Blocking", 1): "fixed", ("correctness", "Should-fix", 1): "too big",
             ("correctness", "Should-fix", 2): "too big"})
@@ -125,7 +125,7 @@ class TallyTest(unittest.TestCase):
     def test_a_file_named_once_carries_down_and_two_verdicts_share_a_line(self):
         report = ("- findings-quality.md Should-fix 1: fixed in 803f043 and 1e7a31a. CI works as before.\n"
                   "- Nit 1: fixed in d176e36 (10). Nit 2: disputed: the name is the glossary's\n")
-        self.assertEqual(findings.verdicts(report, known=["correctness", "quality"]), {
+        self.assertEqual(findings.verdicts(report, batch_keys=["correctness", "quality"]), {
             ("quality", "Should-fix", 1): "fixed", ("quality", "Nit", 1): "fixed", ("quality", "Nit", 2): "disputed"})
 
     def test_a_short_name_means_the_file_the_fixers_brief_gave_it(self):
@@ -137,8 +137,45 @@ class TallyTest(unittest.TestCase):
                                   "Findings: /x/.deliver/b1/findings-correctness-confirm.md")
         counts = findings.tally(self.batch, [first, confirm])
         self.assertEqual(counts["gpt-6.2-astra"], {"raised": 6, "fixed": 1, "disputed": 1, "too big": 0},
-                         "the confirm round's Blocking 1 is the confirm file's, and the first round's stays fixed")
+                         "the confirm pass's Blocking 1 is the confirm file's, and the first round's stays fixed")
         self.assertEqual(counts["coderabbit 0.9.7"]["fixed"], 1)
+
+    def test_a_name_the_tally_cant_place_takes_its_findings_and_those_after_it(self):
+        report = ("**Correctness**\n- Blocking 1: fixed in 1111111\n- lint Blocking 1: disputed: not ours\n"
+                  "- Blocking 2: fixed in 2222222\n**Quality**\n- Nit 1: fixed in 3333333\n- Unit 3: fixed in 5555555\n"
+                  "- Nit 2: fixed in 4444444\n**Something else**\n- Nit 3: fixed in 6666666\n")
+        self.assertEqual(findings.verdicts(report, batch_keys=["correctness", "quality"]), {
+            ("correctness", "Blocking", 1): "fixed", ("quality", "Nit", 1): "fixed", ("quality", "Nit", 2): "fixed"})
+
+    def test_files_apart_by_a_comma_or_and_each_get_their_own(self):
+        report = ("- correctness Blocking 1, 2, quality Nit 2: fixed in 1111111\n"
+                  "- correctness Nit 1 and quality Nit 1: fixed in 2222222\n"
+                  "- correctness Should-fix 1 = quality Should-fix 1: disputed: the caller checks it\n"
+                  "- bot 2 + quality Blocking 1: too big: a module of its own\n"
+                  "**Quality findings**\n- Nits 3, 4: fixed in 3333333\n"
+                  "- correctness Should-fix 2, which covers quality Nit 5: fixed in 4444444\n")
+        self.assertEqual(findings.verdicts(report, batch_keys=["correctness", "quality"]), {
+            ("correctness", "Blocking", 1): "fixed", ("correctness", "Blocking", 2): "fixed", ("quality", "Nit", 2): "fixed",
+            ("correctness", "Nit", 1): "fixed", ("quality", "Nit", 1): "fixed", ("correctness", "Should-fix", 1): "disputed",
+            ("quality", "Should-fix", 1): "disputed", ("quality", "Blocking", 1): "too big", ("quality", "Nit", 3): "fixed",
+            ("quality", "Nit", 4): "fixed", ("correctness", "Should-fix", 2): "fixed", ("quality", "Nit", 5): "fixed"})
+
+    def test_a_full_name_is_that_file_and_a_short_one_must_fit_only_one(self):
+        keys = ["correctness", "correctness-confirm", "quality"]
+        self.assertEqual(findings.verdicts("- findings-correctness.md Blocking 1: fixed in 1111111\n",
+                                           ["correctness-confirm"], keys), {("correctness", "Blocking", 1): "fixed"})
+        self.assertEqual(findings.verdicts("- correctness Blocking 1: fixed in 1111111\n", [], keys), {},
+                         "without a brief, `correctness` fits the first round's file and the confirm pass's")
+        self.assertEqual(findings.verdicts("- quality Blocking 1: fixed in 1111111\n", [], keys), {("quality", "Blocking", 1): "fixed"})
+
+    def test_a_fixer_given_one_file_answers_it_when_it_names_none(self):
+        (self.batch / "stand-in-be.md").write_text("Reviewed by: gpt-6.2-astra; Codex CLI 0.175.0\n\n"
+                                                   "Should-fix api/a.py:3: x. Fix: y.\nNit api/b.py:9: x. Fix: y.\n")
+        report = findings.Report("All findings in `stand-in-be.md` are fixed.\n\n**Findings**\n- Should-fix 1: fixed in 1111111\n"
+                                 "- Nit 1: fixed in 2222222\n", "Fix every finding in /x/.deliver/b1/stand-in-be.md. Tickets: tickets.md")
+        self.assertEqual(findings.tally(self.batch, [report])["gpt-6.2-astra"], {"raised": 5, "fixed": 2, "disputed": 0, "too big": 0})
+        two = findings.Report(report.text, report.brief + " and /x/.deliver/b1/findings-quality.md")
+        self.assertEqual(findings.tally(self.batch, [two])["gpt-6.2-astra"]["fixed"], 0, "given two files, naming none answers neither")
 
     def test_the_brief_comes_from_the_file_the_agent_was_told_to_read(self):
         brief = Path(self.tmp.name) / "my brief.md"
