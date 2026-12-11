@@ -22,7 +22,8 @@ disputed: <reason>` or `... too big: <why>`, where <file> is the findings file, 
   a range (`1, 3`, `2-4`, `1 to 8 and 12`), and `Nits 2, 3`;
 - several files with one verdict: `correctness Blocking 1, 2; quality Blocking 1: fixed in c595b02`,
   the files apart by `,`, `;`, `/`, `+`, `=` or `and`;
-- the file on a line of its own above its findings (`**Correctness**`), or named once and carried
+- the file on a line of its own above its findings (`**Correctness**`, `**Quality (findings-quality-
+  confirm2.md)**`), or named once and carried
   down to the lines after it, until another file is named;
 - two verdicts on one line: `Nit 1: fixed in d176e36. Nit 2: fixed in 32d3c60`.
 
@@ -36,9 +37,11 @@ that name or starting with it. Before a finding, a file's name may end a phrase 
 correctness Nit 1`), and a heading's may end in `findings` (`**Quality findings**`).
 
 A name that fits no file, or more than one, is a file the tally doesn't know, and the findings after
-it count for none until another file is named. A fixer whose brief gave it one findings file answers
-that file where it names none: from the start of its report, and after a heading that names no file
-(`**Findings**`, `Ran:`). Without one, those findings count for none. A brief also names files in
+it count for none until another file is named. So is a file a heading names that isn't in the batch's
+folder. A fixer whose brief named one file holding findings (a `## Blocking`, `## Should-fix` or `## Nit`
+heading, or a line starting with one) answers that file where it names none: from the start of its
+report, and after a heading that names no file (`**Findings**`, `Ran:`). Without one, those findings
+count for none. A brief also names files in
 passing, as context or as another fixer's, and the tally can't tell those from the ones it was given.
 
 `tally` reads the final report of every agent labelled `fixer` in the batch's `fixer` runs, with
@@ -74,6 +77,8 @@ REF = re.compile(rf"\b(?P<heading>{SEVERITIES})s?\s+(?P<numbers>\d+(?:\s*(?:,|an
 SEPARATOR = re.compile(r"[,;/+=&]|\band\b", re.IGNORECASE)
 HEADING_LINE = re.compile(r"^\s*(?:#+\s.*|\*\*[^*]+\*\*:?|[^:]+:)\s*$")
 EXPLICIT = re.compile(r"findings-|\.md\b", re.IGNORECASE)
+FILE_NAME = re.compile(r"[\w.-]*findings-[\w.-]+|[\w.-]+\.md\b", re.IGNORECASE)
+SEVERITY_LINE = re.compile(rf"^(?:## (?:{SEVERITIES})\b|(?:{SEVERITIES})\s+\S+:)", re.MULTILINE)
 SENTENCE_END = re.compile(r"\.\s+")
 PARENTHESES = re.compile(r"\([^)]*\)")
 BRIEF_FILE = re.compile(r"Your brief is in (?P<path>.+?)\. Read that file first")
@@ -152,12 +157,13 @@ def resolve_tail(text: str, brief_keys: list[str], batch_keys: list[str]) -> str
     return next(filter(None, (resolve(" ".join(words[i:]), brief_keys, batch_keys) for i in range(len(words)))), None)
 
 
-def verdicts(report: str, brief_keys: list[str] = (), batch_keys: list[str] = ()) -> dict[tuple[str, str, int], str]:
+def verdicts(report: str, brief_keys: list[str] = (), batch_keys: list[str] = (),
+             own: str | None = None) -> dict[tuple[str, str, int], str]:
     """(file key, heading, number) -> fixed, disputed or too big, from a fixer's report. A later line wins.
 
-    brief_keys: the keys of the findings files the fixer's brief gave it; batch_keys: those of the batch."""
+    brief_keys: the keys of the files the fixer's brief names; batch_keys: those of the batch's files;
+    own: the brief's only findings file, which the report answers where it names none."""
     brief_keys, batch_keys = list(brief_keys), list(batch_keys)
-    own = brief_keys[0] if len(brief_keys) == 1 else None
     found: dict[tuple[str, str, int], str] = {}
     current = own  # the file the findings below answer; None while that is a file the tally doesn't know
     for raw in report.splitlines():
@@ -165,9 +171,13 @@ def verdicts(report: str, brief_keys: list[str] = (), batch_keys: list[str] = ()
         matches = list(VERDICT.finditer(line))
         if not matches:
             if len(line.split()) <= 4 and not REF.search(line):
-                named = resolve(line, brief_keys, batch_keys)
-                if named or HEADING_LINE.match(raw):
-                    current = named or own
+                files = FILE_NAME.findall(line)
+                if files:  # `**Correctness (findings-correctness-confirm2.md)**`: that file, or one the tally doesn't know
+                    current = resolve(files[0], brief_keys, batch_keys) if len(files) == 1 else None
+                elif named := resolve(line, brief_keys, batch_keys):
+                    current = named
+                elif HEADING_LINE.match(raw):
+                    current = own
             continue
         start = 0
         for match in matches:
@@ -198,23 +208,20 @@ def numbers_in(text: str) -> list[int]:
 
 def tally(batch_dir: Path, fixer_reports: list[Report]) -> dict[str, dict[str, int]]:
     """Per model: `raised`, and a count per verdict, over the findings files in batch_dir that name a model."""
-    files = {}  # key -> (file name, text, findings) of every file holding findings that a fixer answers
-    for path in sorted(batch_dir.glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        found = numbered_findings(text)
-        if any(found.values()) and not file_key(path.name).endswith("-spot"):
-            files[file_key(path.name)] = (path.name, text, found)
-    batch_keys = list(files)
+    texts = {file_key(path.name): (path.name, path.read_text(encoding="utf-8")) for path in sorted(batch_dir.glob("*.md"))
+             if not file_key(path.name).endswith("-spot")}  # a spot check's goes to no fixer
+    batch_keys = list(texts)
     answered: dict[tuple[str, str, int], str] = {}
     for report in fixer_reports:
-        brief_keys = [key for key, (name, _, _) in files.items() if re.search(rf"(?<![\w.-]){re.escape(name)}", report.brief)]
-        answered.update(verdicts(report.text, brief_keys, batch_keys))
+        brief_keys = [key for key, (name, _) in texts.items() if re.search(rf"(?<![\w.-]){re.escape(name)}", report.brief)]
+        holding = [key for key in brief_keys if SEVERITY_LINE.search(texts[key][1])]
+        answered.update(verdicts(report.text, brief_keys, batch_keys, holding[0] if len(holding) == 1 else None))
     counts: dict[str, dict[str, int]] = defaultdict(lambda: {"raised": 0, **{v: 0 for v in VERDICTS}})
-    for key, (_, text, found) in files.items():
+    for key, (_, text) in texts.items():
         model = model_of(text)
         if not model:
             continue
-        for heading, numbers in found.items():
+        for heading, numbers in numbered_findings(text).items():
             for number in numbers:
                 counts[model]["raised"] += 1
                 verdict = answered.get((key, heading, number))

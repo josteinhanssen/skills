@@ -160,6 +160,24 @@ class TallyTest(unittest.TestCase):
             ("quality", "Should-fix", 1): "disputed", ("quality", "Blocking", 1): "too big", ("quality", "Nit", 3): "fixed",
             ("quality", "Nit", 4): "fixed", ("correctness", "Should-fix", 2): "fixed", ("quality", "Nit", 5): "fixed"})
 
+    def test_a_heading_naming_a_file_is_that_file_or_one_the_tally_doesnt_know(self):
+        (self.batch / "findings-quality-confirm2.md").write_text(CLAUDE_FINDINGS)
+        report = findings.Report("**Correctness (`findings-correctness.md`)**\n- Blocking 1: fixed in 1111111\n"
+                                 "**Quality (`findings-quality-confirm2.md`)**\n- Should-fix 1: fixed in 2222222\n"
+                                 "**findings-lint.md**\n- Nit 1: disputed: not ours\nfindings-lint.md\n- Nit 2: disputed: not ours\n",
+                                 "Fix every finding in /x/.deliver/b1/findings-quality-confirm2.md")
+        counts = findings.tally(self.batch, [report])
+        self.assertEqual(counts["gpt-6.2-astra"]["fixed"], 1)
+        self.assertEqual(counts["claude-opus-5-5"], {"raised": 6, "fixed": 1, "disputed": 0, "too big": 0},
+                         "a heading naming an unknown file doesn't fall back to the brief's own file")
+
+    def test_a_file_without_countable_findings_still_takes_its_name(self):
+        (self.batch / "bot-findings.md").write_text("# CodeRabbit\n\n## Bot 1: minor · a.py:1\n")
+        (self.batch / "bot-review-c5f3528.md").write_text("Reviewed by: gpt-6.2-astra\n\nShould-fix a.py:1: x. Fix: y.\n")
+        report = findings.Report("- bot Should-fix 1: fixed in 1111111\n", "")
+        self.assertEqual(findings.tally(self.batch, [report])["gpt-6.2-astra"]["fixed"], 0,
+                         "`bot` fits bot-findings.md and bot-review-c5f3528.md, so it is neither")
+
     def test_a_full_name_is_that_file_and_a_short_one_must_fit_only_one(self):
         keys = ["correctness", "correctness-confirm", "quality"]
         self.assertEqual(findings.verdicts("- findings-correctness.md Blocking 1: fixed in 1111111\n",
