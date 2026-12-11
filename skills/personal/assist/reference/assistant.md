@@ -4,7 +4,7 @@
 
 ## Start
 
-`/assist`, or the user telling a restarted session to carry on. The assistant runs in the desktop app's Code tab on the devbox: the app's tools read plan usage and turn Remote Control on. In a terminal session the brief can't price the assistant's spend, and the daily cap never applies.
+`/assist`, or the user telling a restarted session to carry on. The assistant runs in the desktop app's Code tab on the devbox: the app's tools turn Remote Control on. Plan usage, Slack and Linear come from the devbox itself, so they work in a terminal session too, and while the user's Mac sleeps (ADR 0010).
 
 1. `AGENDA config`. When `exists` is false, run `reference/setup.md` first, then come back here.
 2. `AGENDA claim`. If it refuses because another assistant session still runs, tell the user which session holds the agenda and ask whether to take it over. Run `AGENDA claim --force` only on a yes. The old session stops itself at its next beat.
@@ -71,7 +71,7 @@ Every request becomes an `AGENDA` command. Times are in the user's timezone: tur
 - After any change that sets or moves a reminder, or marks or clears days off, run the Heartbeat, so a reminder gets its wake and a one-shot heartbeat moves to the right morning.
 - **"What's next?", "what should I do now?"**: `AGENDA view`. Answer in at most ten lines: the event in progress or the next one, then overdue, today, sessions waiting, and asks. Offer the rest.
 - **"Brief me"**: `reference/brief.md`, without recording it as the morning brief.
-- **Drafting.** For a Slack item, draft the reply with `slack_send_message_draft` in its thread: it stays a draft in Slack. For a mail item, write the draft in the session for the user to paste. Send a message only when the user asks for that one message; then mark its item done.
+- **Drafting.** For a Slack item, draft the reply in its thread with the devbox's Slack server, `mcp__plugin_slack_slack__slack_send_message_draft`, never the desktop app's Slack connector (ADR 0010): it stays a draft in Slack. For a mail item, write the draft in the session for the user to paste. Send a message only when the user asks for that one message; then mark its item done.
 - **"Draft a nudge for item N"**, for a waiting-on: a short, friendly reminder to the person it waits on, as a Slack draft in the item's thread, or in a direct message to them when the item isn't from Slack. Write it in the session when you can't tell who they are in Slack.
 - **Sessions that wait.** An item from the source session or goal names the session or goal. Tell the user where to answer; never message that session for them.
 - **"Stop the assistant"**: CronDelete every `assist` job, `AGENDA heartbeat none`, and say the agenda stays in its file and `/assist` resumes it.

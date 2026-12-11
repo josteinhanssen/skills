@@ -1,12 +1,13 @@
-// What the card's Context shows: the item's source, read live through this session's connectors when the user asks.
+// What the card's Context shows: the item's source, read live through this session's MCP servers when the user asks.
 // It is drawn in the pane only. It never goes into the agenda, and never to the model.
 
 import type { Item } from '../types'
 import { atOffset, momentWords } from './agenda'
 
-/** The connectors, by the names /mcp lists them under. */
-export const CONNECTORS = { linear: 'claude.ai Linear', slack: 'claude.ai Slack' } as const
-export type Readable = keyof typeof CONNECTORS
+/** The devbox's own Slack and Linear servers, by the names /mcp lists them under. Never the connectors the desktop
+ * app passes in: those answer only while the user's Mac does (ADR 0010). */
+export const SERVERS = { linear: 'plugin:linear:linear', slack: 'plugin:slack:slack' } as const
+export type Readable = keyof typeof SERVERS
 
 export type Call = { server: string; tool: string; args: Record<string, unknown> }
 export type Reading = { source: Readable; calls: Call[] }
@@ -27,15 +28,15 @@ export function readingOf(item: Item): Reading | null {
       return {
         source: 'linear',
         calls: [
-          { server: CONNECTORS.linear, tool: 'get_issue', args: { id: ref, fields: ['description', 'status', 'assignee'] } },
-          { server: CONNECTORS.linear, tool: 'list_comments', args: { issueId: ref, limit: COMMENTS, orderBy: 'createdAt' } },
+          { server: SERVERS.linear, tool: 'get_issue', args: { id: ref, fields: ['description', 'status', 'assignee'] } },
+          { server: SERVERS.linear, tool: 'list_comments', args: { issueId: ref, limit: COMMENTS, orderBy: 'createdAt' } },
         ],
       }
     }
     const thread = source === 'slack' ? THREAD.exec(ref) : null
     if (thread) {
       const args = { channel_id: thread[1], message_ts: thread[2], limit: THREAD_MESSAGES, response_format: 'concise' }
-      return { source: 'slack', calls: [{ server: CONNECTORS.slack, tool: 'slack_read_thread', args }] }
+      return { source: 'slack', calls: [{ server: SERVERS.slack, tool: 'slack_read_thread', args }] }
     }
   }
   return null

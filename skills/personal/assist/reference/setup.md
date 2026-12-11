@@ -20,19 +20,25 @@ Write the file with the settings that differ from the defaults, plus `sources` (
 
 ## 2. The connectors
 
-A source is swept only when it is in `sources` and its connector is connected on claude.ai. The connectors are used twice: the session uses its own for drafts and the pane's Context, and a sweep's reader, a `claude -p` of its own on the devbox (`reference/sweep.md`), signs in with the devbox's own login and gets the same claude.ai connectors through it, so it keeps reading while the user's Mac is offline.
+A source is swept only when it is in `sources` and its connector is connected on claude.ai. Two parts of the assistant read the sources, and neither goes through the user's Mac, so both keep working while it is offline (ADR 0010):
 
-Look for each connector's tools in this session with ToolSearch:
+- A sweep's reader, a `claude -p` of its own on the devbox (`reference/sweep.md`), signs in with the devbox's own login and gets the claude.ai connectors through it.
+- The session itself drafts and fills the pane's Context through the devbox's Slack and Linear plugin servers, set up once per machine in deliver's `reference/setup.md`, **Slack and Linear on the devbox**. It never uses the Slack and Linear connectors the desktop app passes in: they answer only while the Mac does.
 
-| Source | Connector | Tools |
-|---|---|---|
-| `slack` | Slack | `slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`, `slack_send_message_draft` |
-| `linear` | Linear | `list_issues`, `get_issue`, `get_notifications`, `list_comments` |
-| `mail` | Microsoft 365 | its mail search |
+The sources and where each part reads them:
 
-Put each source whose connector is there in `sources`. For one that is missing, tell the user to connect it on claude.ai (Settings, Connectors) and start a new assistant session afterwards; a session loads its connectors when it starts.
+| Source | Connector for the reader | This session's server | Tools |
+|---|---|---|---|
+| `slack` | Slack | `plugin:slack:slack` | `slack_search_public_and_private`, `slack_read_channel`, `slack_read_thread`, `slack_send_message_draft` |
+| `linear` | Linear | `plugin:linear:linear` | `list_issues`, `get_issue`, `get_notifications`, `list_comments` |
+| `mail` | Microsoft 365 | none yet | its mail search |
 
-Then check the devbox's own sign-in, which the reader uses: `env -i HOME="$HOME" PATH="$PATH" claude auth status | python3 -c 'import json, sys; print(json.load(sys.stdin)["loggedIn"])'` prints `True`. When it doesn't, ask the user to run `claude` in a terminal on the devbox and `/login` with the same account. The first sweep shows whether the reader reached each source: one it can't reach fails, with the reason.
+Check each part on its own:
+
+- **The reader's sign-in and connectors.** `env -i HOME="$HOME" PATH="$PATH" claude auth status | python3 -c 'import json, sys; print(json.load(sys.stdin)["loggedIn"])'` prints `True`. When it doesn't, ask the user to run `claude` in a terminal on the devbox and `/login` with the same account. Then `cd "$(mktemp -d)" && env -i HOME="$HOME" PATH="$PATH" claude mcp list` lists the connectors that login gets, such as `claude.ai Linear`, and whether each is connected. Put each source whose connector is connected in `sources`. For one that is missing, tell the user to connect it on claude.ai (Settings, Connectors).
+- **This session's servers.** Search this session's tools with ToolSearch for the Tools column, and look for the plugins' names (`mcp__plugin_slack_slack__…`, `mcp__plugin_linear_linear__…`). When one is missing, follow deliver's setup for it.
+
+After a change to either, start a new assistant session: a session loads its servers when it starts. The first sweep shows whether the reader reached each source: one it can't reach fails, with the reason.
 
 Microsoft 365 needs two things only others can do, once:
 - the Claude organization's owner enables the connector for the organization;

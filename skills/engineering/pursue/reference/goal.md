@@ -207,6 +207,11 @@ Every stop that run.md lists in step 8 becomes an open question here. So do the 
 
 A review that returns `SECOND MODEL UNAVAILABLE: Codex's sign-in has expired` is one of those: only the user can sign in again. Unless an open question already asks it, raise an action question that blocks nothing (`--blocks ''`): the user runs `codex login --device-auth` in a terminal on the devbox, and `DELIVER/scripts/codex.py status` then says the second model reviews. Claude reviews in Codex's place until then, so nothing waits on it.
 
+A call to a **Mac-bound tool** (CONTEXT.md) that fails with `PreToolUse hook did not respond before its timeout (host client may be unreachable)` means the user's Mac is away. Don't retry it and don't wait for it. The work that needs it becomes an action question that blocks only that work, a ticket or a batch, and the goal carries on with the rest (ADR 0010). Two cases differ:
+
+- **Slack, Linear and plan usage are never Mac-bound here.** Use the tools of the machine's own servers (`mcp__plugin_slack_slack__…`, `mcp__plugin_linear_linear__…`) and `goal.py cap`. A Slack or Linear call that fails that way went to the app's connector, which deliver's setup, **Slack and Linear on the devbox**, hides once it is finished. When this session has the plugin's tool, use it, and unless an open question already asks it, raise an action question that blocks nothing (`--blocks ''`) saying that setup isn't finished on this machine. When it doesn't, the session started before the plugin was installed: the work that needs Slack or Linear parks on an action question asking the user to restart this session, and the rest carries on.
+- **The app's own task-list and wrap-up tools** fail the same way at night. Carry on without them, with no question.
+
 To raise one:
 
 1. Write a markdown file with these sections:

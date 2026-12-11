@@ -12,7 +12,8 @@ Every goal session runs this list at its start (`reference/goal.md`, step 1), an
 4. The review bot's CLI, when the profile names one, runs: `command -v` finds it, and a dry review in a clean worktree returns without asking for a sign-in.
 5. `autoCompactWindow` and `autoContinueAtUsageLimit` are set as deliver's setup says.
 6. `DELIVER/scripts/usage.py --max-age 0` prints a reading. Exit 4 means this machine's own `claude` isn't signed in: the user runs `claude` in a terminal on the machine and signs in there. Goal sessions read plan usage this way, never through the desktop app.
-7. The Stop hook ran in an earlier goal session in this workspace, or this is the first one (Stop hook, below).
+7. On a machine the desktop app reaches over SSH, such as a devbox, Slack and Linear come from the machine's own servers: deliver's `reference/setup.md`, **Slack and Linear on the devbox**, passes its check in this session. When it doesn't, follow that section: a goal session must not depend on the user's Mac being awake (ADR 0010).
+8. The Stop hook ran in an earlier goal session in this workspace, or this is the first one (Stop hook, below).
 
 ## 1. The goal roles
 

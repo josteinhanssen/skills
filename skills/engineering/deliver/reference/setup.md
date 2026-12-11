@@ -1,13 +1,13 @@
 # deliver setup
 
-Writes the project profile and installs the role agents. Run once per workspace, again when the project changes, and once to migrate a profile written for the old `deliver` (plan, spec, run, close). **The second model** (at the end) is set up once per machine, not per workspace.
+Writes the project profile and installs the role agents. Run once per workspace, again when the project changes, and once to migrate a profile written for the old `deliver` (plan, spec, run, close). **Slack and Linear on the devbox** and **the second model** (at the end) are set up once per machine, not per workspace.
 
 ## 1. Discover before asking
 
 Look first; ask only what the workspace cannot tell you.
 
 - An existing `docs/agents/delivery-profile.md`: carry every fact over. Drop what the new flow has no use for: spec roots, plan and spec rulings, the volume threshold, grants, lock directories, exclusive resources, the delivery log path, the external review tool, the UI hook.
-- Tracker: `docs/agents/issue-tracker.md`, the MCP servers in the session, or files only. Its state names, including the ready state where intake finds tickets to build (added tickets are filed there), whether the risk labels exist, and the tools that move an issue, comment, create one and search open issues: the server that offers them and each tool's own name (`save_issue`). A claude.ai connector's full tool names carry an id that differs between Claude accounts, so record the full names as the ones last seen, not the only ones.
+- Tracker: `docs/agents/issue-tracker.md`, the MCP servers in the session, or files only. Its state names, including the ready state where intake finds tickets to build (added tickets are filed there), whether the risk labels exist, and the tools that move an issue, comment, create one and search open issues: the server that offers them and each tool's own name (`save_issue`). A claude.ai connector's full tool names carry an id that differs between Claude accounts, so record the full names as the ones last seen, not the only ones. On a machine the desktop app reaches over SSH, such as a devbox, the tracker's server is the one that runs on the machine (a plugin's, such as `plugin:linear:linear`), never a connector the app passes in: those answer only while the user's Mac does (**Slack and Linear on the devbox**, below).
 - Repositories: every git repository in the workspace, its `origin` host, and which CLI is signed in (`az repos`, `gh`).
 - Branches: the default branch, any long-lived branch the current work integrates into (CLAUDE.md, AGENTS.md, recent PR targets), branch policies and required builds, and which merge types the integration branch's policy allows (a batch PR wants a merge commit; squash-only is recorded as such).
 - Deploy: pipeline definitions, whether a merge deploys by itself or runs are queued by hand, after-deploy steps.
@@ -53,6 +53,19 @@ Create `.deliver/` at the workspace root. If the workspace root is a git reposit
 ## 7. Report
 
 What was discovered, what was asked, the profile path, the installed agents, the settings changed, and anything the user should verify by hand (a CLI not signed in, a pipeline id guessed from a name).
+
+## Slack and Linear on the devbox
+
+Once per machine whose sessions the desktop app runs over SSH, such as a devbox (ADR 0010). The app passes such a session the connectors of the user's claude.ai account, and every call to them goes through the user's Mac, so they fail while it sleeps. MCP servers that run on the machine don't. Never sign in to Slack or Linear for the user.
+
+1. **Install the plugins** the workspaces use: `claude plugin install slack@claude-plugins-official` and `claude plugin install linear@claude-plugins-official`. `claude mcp list` then shows `plugin:slack:slack` and `plugin:linear:linear`.
+2. **The user signs in** to each in a terminal on this machine: they run `claude`, type `/mcp`, pick the plugin's server and choose Authenticate. `claude mcp list` then shows both as connected.
+3. **Find the app's connectors.** In a session the desktop app started on this machine, search the tools for `save_issue` and `slack_read_thread`. A plugin's tools carry its name (`mcp__plugin_linear_linear__save_issue`). The app's connectors carry the account's connector id, a UUID (`mcp__9f482577-…__save_issue`), and `claude mcp list` on the machine doesn't list them, because the machine doesn't configure them. Note each server that is both. A server the machine configures itself is never one of them, whatever tools it offers.
+4. **Wait for the running sessions.** A plugin reaches a session when the session starts or restarts, so the sessions already running when it was installed don't have it. Hiding a connector takes it out of those sessions at once, and they would be left without that service. Hide a connector only once every running session that uses it has restarted since its plugin was installed.
+5. **Hide them**: add `mcp__<id>` for each connector found in step 3 to `permissions.deny` in `~/.claude/settings.json`, merged into what is there. Sessions on the machine lose those tools at once and keep the plugins'.
+6. **Profiles**: in each workspace's delivery profile whose tracker adapter is `linear-mcp`, the Write tools line names `plugin:linear:linear` as the server, and its full names become the plugin's (`mcp__plugin_linear_linear__save_issue`). Drop any note that the tracker comes through the claude.ai connector.
+
+To check it, start a session from the desktop app on this machine: searching its tools for `save_issue` and `slack_read_thread` finds only the plugins'.
 
 ## The second model
 
