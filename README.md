@@ -178,17 +178,17 @@ ADR [0011](docs/adr/0011-reviews-on-a-second-model.md) moves every review to Cod
 
 ### Context, not effort
 
-ADR [0012](docs/adr/0012-context-not-effort.md) answers "would lower effort save usage?" with a measurement. From 9 to 14 December 2026, goal sessions spent 28.7% of the week, implementers 22.4%, fixers 16.9%, interactive sessions 10.4% and ad-hoc subagents 10.2%. Output, the part effort changes, was 9–14% of each. Re-reading context was most of the rest: a goal session's median prompt was 275k, and it paid that on every wake.
+ADR [0012](docs/adr/0012-context-not-effort.md) answers "would lower effort save usage?" with a measurement. From 9 to 14 December 2026, on the devbox, goal sessions spent 28.7% of the week, implementers 22.4%, fixers 16.9%, interactive sessions 10.4% and ad-hoc subagents 10.2%. Output, the part effort changes, was 9–15% of each. Re-reading context was most of the rest: a goal session's median prompt was 275k, and it paid that on every wake.
 
 - **Efforts stay.** Implementers at medium would save 1–2% of the week from the role whose checking keeps work away from the fixer.
 - **Workspaces compact at 300k.** A workflow agent takes its session's window, whatever its frontmatter says, so a goal session and its agents share one. A compacted goal session reads its state before its next step and relaunches nothing still running.
 - **Read-and-report subagents run on Sonnet** in goal sessions; drafts, diagnosis and code stay on the session's model.
-- **`scripts/week.py`** prints the account's split by session kind and agent role for any window, the weekly one by default. The check on 2026-12-23 compares the week from 16 December with this one.
+- **`scripts/week.py`** prints this machine's split by session kind and agent role for any window, the weekly one by default, and the orchestration per delivered ticket. Sessions on another machine count in the weekly reading but not in the split. The check on 2026-12-23 compares the week from 16 December with the week before.
 
 ### Cost controls
 
 - `autoCompactWindow: 300000` in each deliver workspace's `.claude/settings.local.json` (ADR 0012). Re-reading context is most of every role's cost, and a goal session pays its whole context on every wake. Workflow agents take their session's window, so the workspace shares one. It was 500000 from ADR 0004 until reviews moved to Codex.
-- Efforts stay where they are. Output, which is what effort changes, is 9–14% of every role's cost; `scripts/week.py` shows the split for any window.
+- Efforts stay where they are. Output, which is what effort changes, was 9–15% of what each large role spent; `scripts/week.py` shows the split for any window.
 - Agents are fresh per ticket or per batch and report in under 300 words, except the final reviewers, whose report is their findings (under 900); the orchestrator never reads a transcript, and `save-report.py` copies the findings from the reviewers' transcripts so the orchestrator doesn't retype them.
 - An explicit `tools` list per agent keeps MCP tool definitions out of every call. The tracker clerk is the exception: it inherits the session's tools with the local ones disallowed, and runs on Haiku.
 - One or two tickets at a time, each from the batch head: no rebases, grants or locks.

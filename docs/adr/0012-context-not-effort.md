@@ -6,7 +6,7 @@ status: accepted
 
 Amends [0004](0004-fix-in-scope-file-the-rest.md), which raised the workspaces' compaction window to 500k. The user's goal sessions keep reaching the daily cap (`goal.py cap`: 20% of the weekly limit per working day, read from the shared account), and then stop starting tickets. The user asked whether implementers should move from xhigh to high effort to save usage. They already ran on high.
 
-A measurement of the weekly window from 9 to 14 December 2026 (`scripts/week.py`) put 782M opus-equivalent tokens on 72% of the week:
+A measurement of the devbox's transcripts from 9 to 14 December 2026 (`scripts/week.py`) found 782M opus-equivalent tokens, while the account's weekly reading stood at 72%. Every goal session runs on the devbox; the reading also counts anything run on the Mac.
 
 | Where | Share | Runs on | Output share |
 |---|---|---|---|
@@ -17,7 +17,7 @@ A measurement of the weekly window from 9 to 14 December 2026 (`scripts/week.py`
 | Ad-hoc subagents | 10.2% | the session's Opus, xhigh | 14% |
 | Claude final reviewers | 6.5% | Opus, xhigh (none after 10 December) | 13–19% |
 
-Effort mostly changes output tokens, thinking included, and output is 9–14% of each role's cost. The rest is re-reading context: cache reads are 54% of an implementer's cost and 79% of a goal session's. A goal session pays its whole context on every wake: workflow and background-task notifications were 54% of its cost, the user's messages 18%, heartbeats 14%. Its median prompt was 275k tokens over 6,409 calls, under a 500k window. Per ticket, orchestration cost 1.83M against the implementer's 2.17M.
+Effort mostly changes output tokens, thinking included, and output was 9–15% of what each of the large groups spent; the reviewers' share was up to 19% and the goal planner's 24%. The rest is re-reading context: cache reads are 54% of an implementer's cost and 79% of a goal session's. A goal session pays its whole context on every wake: workflow and background-task notifications were 54% of its cost, the user's messages 18%, heartbeats 14%. Its median prompt was 275k tokens over 6,409 calls, under a 500k window. Per ticket in the batches since 1 December, orchestration cost 1.83M against the implementer's 2.17M.
 
 ## Decisions
 
@@ -26,7 +26,7 @@ Effort mostly changes output tokens, thinking included, and output is 9–14% of
 - **A compacted goal session reads its state before its next step.** Claude Code re-attaches an invoked skill's text after compaction, so pursue's `SKILL.md` sends the session to `reference/goal.md`'s **After a compaction**: `goal.py status` and the notes, then each batch in flight checked as the heartbeat checks it. Nothing that is still running is relaunched, since compaction ends no workflow. The summary is not the goal's state.
 - **Goal sessions run read-and-report subagents on Sonnet.** Research, searches and checks on an environment pass `model: sonnet` to the Agent tool. Drafts the user or a ticket relies on, diagnosis, and anything that writes code stay on the session's model.
 - **The fixer still fixes Nits, and the heartbeat stays at 30 minutes.** Nits were 57 of Codex's 346 fixable findings, and the fixer fixes them while it holds the batch's context. A smaller context makes every heartbeat cheaper anyway.
-- **`week.py` measures it.** On 2026-12-23 it runs again for the week from 16 December. Success is a goal session median prompt under 150k and orchestration per ticket down at least 30%. It holds only if no Blocking finding reaches dev, no batch needs a second fix round, and no goal session mistake traces to a compaction, such as work relaunched twice or an open question lost.
+- **`week.py` measures it.** On 2026-12-23 it runs for the week from 16 December and for the week from 9 December. Success is a goal session median prompt under 150k and orchestration per delivered ticket, as `week.py` prints it, down at least 30% from the earlier week. It holds only if no Blocking finding reaches dev, no batch needs a second fix round, and no goal session mistake traces to a compaction, such as work relaunched twice or an open question lost.
 
 ## A test settled the window's scope
 
@@ -51,4 +51,4 @@ So a goal session and its workflow agents always share one window, and the deskt
 - Interactive sessions in a deliver workspace compact at 300k too. Only the user setting can differ, and it does.
 - A Claude reviewer standing in for Codex compacts on a batch past about 267k, as two did in 0004's trial. The run report still records the correctness reviewer's peak, and the cost row names which model reviewed.
 - A running session may keep the window it started with, so the rollout restarts the goal sessions.
-- Earlier cost rows aren't comparable on orchestration. `week.py` gives the whole account's split for any window, beside `cost.py`'s per-batch rows.
+- Earlier cost rows aren't comparable on orchestration. `week.py` gives this machine's split for any window, beside `cost.py`'s per-batch rows. It also fixed a comparison both scripts share: window bounds are compared as instants, so a call in a batch's first second is no longer dropped.

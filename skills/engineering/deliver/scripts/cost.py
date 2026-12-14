@@ -68,7 +68,9 @@ import json
 import os
 import sys
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import findings
 from workflow import PROFILE, changed, effective, find_run_dir, run_agents
@@ -105,11 +107,45 @@ def merge_into(target: dict, totals: dict) -> None:
     target["peak"] = max(target["peak"], totals.get("peak", 0))
 
 
-def iter_usage(path: Path, window: tuple[str | None, str | None] = (None, None)):
-    """Each API call in a transcript, once, as (model id, input, cache read, cache write, output),
-    skipping calls stamped outside the window. A resumed or retried transcript can repeat a message;
+class Call(NamedTuple):
+    """One API call's usage, as a transcript records it."""
+    model: str | None
+    input: int
+    cache_read: int
+    cache_write: int
+    output: int
+
+    @property
+    def prompt(self) -> int:
+        """What the call sent and every later call re-reads: input, cache reads and cache writes."""
+        return self.input + self.cache_read + self.cache_write
+
+    @property
+    def opus_eq(self) -> float:
+        """Weighted tokens, scaled by the model's price against Opus 5.5's."""
+        weighted = (self.input * WEIGHTS["input"] + self.cache_read * WEIGHTS["cache_read"]
+                    + self.cache_write * WEIGHTS["cache_write"] + self.output * WEIGHTS["output"])
+        return weighted * model_factor(self.model, self.prompt)
+
+    @property
+    def output_opus_eq(self) -> float:
+        """The output's part of opus_eq: what a lower effort mostly cuts (ADR 0012)."""
+        return self.output * WEIGHTS["output"] * model_factor(self.model, self.prompt)
+
+
+def instant(value: str | datetime | None) -> datetime | None:
+    """An ISO time (`...Z` or `...+00:00`, any precision) as an aware datetime; None stays None."""
+    if value is None or isinstance(value, datetime):
+        return value
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def iter_usage(path: Path, window: tuple[str | datetime | None, str | datetime | None] = (None, None)):
+    """Each API call in a transcript, once, as a Call, skipping calls stamped outside the window,
+    whose bounds are compared as instants. A resumed or retried transcript can repeat a message;
     the first copy counts."""
-    start, end = window
+    start, end = (instant(bound) for bound in window)
     seen_ids: set[str] = set()
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -121,8 +157,13 @@ def iter_usage(path: Path, window: tuple[str | None, str | None] = (None, None))
             except json.JSONDecodeError:
                 continue
             stamp = event.get("timestamp") if isinstance(event, dict) else None
-            if isinstance(stamp, str) and ((start and stamp < start) or (end and stamp > end)):
-                continue
+            if isinstance(stamp, str) and (start or end):
+                try:
+                    moment = instant(stamp)
+                except ValueError:
+                    moment = None
+                if moment and ((start and moment < start) or (end and moment > end)):
+                    continue
             message = event.get("message") if isinstance(event, dict) else None
             usage = (message or {}).get("usage") if isinstance(message, dict) else None
             if not usage:
@@ -135,26 +176,20 @@ def iter_usage(path: Path, window: tuple[str | None, str | None] = (None, None))
                     continue
                 seen_ids.add(msg_id)
             model_id = (message or {}).get("model") if isinstance(message, dict) else None
-            yield (model_id, int(usage.get("input_tokens", 0) or 0), int(usage.get("cache_read_input_tokens", 0) or 0),
-                   int(usage.get("cache_creation_input_tokens", 0) or 0), int(usage.get("output_tokens", 0) or 0))
-
-
-def call_opus_eq(model_id: str | None, inp: int, cread: int, cwrite: int, out: int) -> float:
-    """One call's weighted tokens, scaled by its model's price against Opus 5.5's."""
-    msg_weighted = inp * WEIGHTS["input"] + cread * WEIGHTS["cache_read"] + cwrite * WEIGHTS["cache_write"] + out * WEIGHTS["output"]
-    return msg_weighted * model_factor(model_id, inp + cread + cwrite)
+            yield Call(model_id, int(usage.get("input_tokens", 0) or 0), int(usage.get("cache_read_input_tokens", 0) or 0),
+                       int(usage.get("cache_creation_input_tokens", 0) or 0), int(usage.get("output_tokens", 0) or 0))
 
 
 def usage_of_file(path: Path, window: tuple[str | None, str | None] = (None, None)) -> dict:
     totals = blank_totals()
-    for model_id, inp, cread, cwrite, out in iter_usage(path, window):
-        totals["input"] += inp
-        totals["cache_read"] += cread
-        totals["cache_write"] += cwrite
-        totals["output"] += out
+    for call in iter_usage(path, window):
+        totals["input"] += call.input
+        totals["cache_read"] += call.cache_read
+        totals["cache_write"] += call.cache_write
+        totals["output"] += call.output
         totals["turns"] += 1
-        totals["peak"] = max(totals["peak"], inp + cread + cwrite)
-        totals["opus_eq"] += call_opus_eq(model_id, inp, cread, cwrite, out)
+        totals["peak"] = max(totals["peak"], call.prompt)
+        totals["opus_eq"] += call.opus_eq
     return totals
 
 
@@ -238,6 +273,12 @@ def summary_header() -> str:
     return f"{header}\n{sep}"
 
 
+def ticket_count(state: dict) -> int:
+    """The batch's tickets, except those still `queued`, which a later batch builds, and those
+    `moved` to another lane. Every per-ticket figure divides by it."""
+    return sum(1 for entry in state.get("tickets", {}).values() if entry.get("phase") not in ("queued", "moved"))
+
+
 def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], state_path: Path) -> str:
     batch = state.get("batch", {})
     slug = batch.get("slug", batch_slug)
@@ -246,8 +287,7 @@ def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], stat
     if isinstance(reviewed, dict) and reviewed:
         reviews = "reviews: " + ", ".join(f"{label} {model}" for label, model in reviewed.items())
         notes = f"{notes}; {reviews}" if notes else reviews
-    tickets = state.get("tickets", {})
-    n = sum(1 for entry in tickets.values() if entry.get("phase") not in ("queued", "moved"))
+    n = ticket_count(state)
     weighted_total = sum(weighted(t) for t in rows_totals.values())
     opus_total = sum(t.get("opus_eq", 0.0) for t in rows_totals.values())
     date = (batch.get("closedAt") or batch.get("startedAt") or "")[:10]
@@ -258,7 +298,7 @@ def summary_row(state: dict, batch_slug: str, rows_totals: dict[str, dict], stat
     weekly_at_start = batch.get("weeklyAtStart")
     weekly_at_end = batch.get("weeklyAtEnd")
     if weekly_at_end is None:
-        for entry in tickets.values():
+        for entry in state.get("tickets", {}).values():
             if entry.get("weeklyAtEnd") is not None:
                 weekly_at_end = entry["weeklyAtEnd"]
     if n and weekly_at_start is not None and weekly_at_end is not None:

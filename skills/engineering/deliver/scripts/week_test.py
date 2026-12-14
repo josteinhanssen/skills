@@ -32,8 +32,15 @@ def call(msg_id: str, at: str, model: str = OPUS, cread: int = 0, cwrite: int = 
                   "output_tokens": out}}}
 
 
-def user(text: str, at: str = "2026-12-10T09:00:00Z", entrypoint: str = "claude-desktop") -> dict:
-    return {"type": "user", "timestamp": at, "entrypoint": entrypoint, "message": {"role": "user", "content": text}}
+def user(text: str, at: str = "2026-12-10T09:00:00Z", entrypoint: str = "claude-desktop", cwd: str | None = None) -> dict:
+    event = {"type": "user", "timestamp": at, "entrypoint": entrypoint, "message": {"role": "user", "content": text}}
+    return {**event, "cwd": cwd} if cwd else event
+
+
+def write_jsonl(path: Path, events: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    return path
 
 
 def skill(name: str, at: str = "2026-12-10T09:00:01Z") -> dict:
@@ -53,21 +60,22 @@ class WeekTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def session(self, name: str, events: list[dict], project: str = "-home-u-Dev-ws") -> Path:
-        path = self.projects / project / f"{name}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
-        return path
+        return write_jsonl(self.projects / project / f"{name}.jsonl", events)
 
     def agent(self, session: Path, agent_id: str, meta: dict, events: list[dict], run: str | None = None) -> None:
         folder = session.with_suffix("") / "subagents"
         if run:
             folder = folder / "workflows" / run
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"agent-{agent_id}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        write_jsonl(folder / f"agent-{agent_id}.jsonl", events)
         (folder / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
+    def state(self, workspace: Path, relative: str, slug: str, closed: str | None, phases: list[str]) -> None:
+        tickets = {f"T-{i}": {"phase": phase} for i, phase in enumerate(phases)}
+        write_jsonl(workspace / relative, [])
+        (workspace / relative).write_text(json.dumps({"batch": {"slug": slug, "closedAt": closed}, "tickets": tickets}), encoding="utf-8")
+
     def split(self, since: str = "2026-12-09T00:00:00+00:00", until: str = "2026-12-16T00:00:00+00:00") -> dict:
-        return week.split(self.projects, (since, until))
+        return week.split(self.projects, (week.instant(since), week.instant(until)))
 
     def test_sessions_go_by_the_skill_they_invoked_and_their_entrypoint(self) -> None:
         self.session("goal", [user("act as orchestrator"), skill("pursue"), call("g1", "2026-12-10T10:00:00Z", cread=100_000)])
@@ -96,20 +104,47 @@ class WeekTest(unittest.TestCase):
         self.assertAlmostEqual(roles["deliver-implementer"]["opus_eq"], 2000)
         self.assertAlmostEqual(roles["review wrapper (second model)"]["opus_eq"], 500 * 0.025)
         self.assertEqual(roles["general-purpose"]["count"], 2)
+        self.assertEqual(self.split()["delivered"]["tickets"], 0)
         self.assertAlmostEqual(roles["general-purpose"]["opus_eq"], 200)
         self.assertAlmostEqual(roles["general-purpose"]["under_goal"], 50)
 
     def test_only_calls_inside_the_window_count_once_each(self) -> None:
         self.session("chat", [user("hello"),
-                              call("early", "2026-12-08T23:59:59Z", out=1000),
+                              call("early", "2026-12-08T23:59:59.999Z", out=1000),
                               call("in", "2026-12-09T08:00:00.500Z", out=1),
                               call("in", "2026-12-09T08:00:00.500Z", out=1),
-                              call("late", "2026-12-16T00:00:01Z", out=1000)])
+                              call("edge", "2026-12-16T00:00:00.000Z", out=2),
+                              call("late", "2026-12-16T00:00:00.001Z", out=1000)])
         self.session("old", [user("hello"), call("o1", "2026-12-01T10:00:00Z", out=5)])
         result = self.split()
-        self.assertEqual(result["top"]["interactive"]["calls"], 1)
+        self.assertEqual(result["top"]["interactive"]["calls"], 2)
         self.assertEqual(result["top"]["interactive"]["count"], 1)
-        self.assertAlmostEqual(result["total"], 5)
+        self.assertAlmostEqual(result["total"], 15)
+
+    def test_bounds_keep_their_fractions(self) -> None:
+        self.session("chat", [user("hello"), call("a", "2026-12-09T09:00:00.100Z", out=1),
+                              call("b", "2026-12-09T09:00:00.900Z", out=2)])
+        self.assertAlmostEqual(self.split(since="2026-12-09T09:00:00.500Z")["total"], 10)
+
+    def test_a_temporary_copy_counts_under_its_own_role(self) -> None:
+        chat = self.session("chat", [user("hello"), call("c1", "2026-12-10T10:00:00Z", out=1)])
+        write_jsonl(chat.with_suffix("") / "tasks" / "a77.output", [call("t1", "2026-12-10T11:00:00Z", out=4)])
+        self.assertAlmostEqual(self.split()["agents"]["unknown (temporary copy)"]["opus_eq"], 20)
+
+    def test_tickets_delivered_in_the_window_from_the_workspaces_goal_sessions_worked_in(self) -> None:
+        ws = self.root / "ws"
+        goal = self.session("goal", [user("go", cwd=str(ws)), skill("pursue"), call("g1", "2026-12-10T10:00:00Z", cread=300_000)])
+        self.agent(goal, "i1", {"agentType": "deliver-implementer"}, [call("i1a", "2026-12-10T11:00:00Z", cread=100_000)], run="wf_1")
+        self.session("chat", [user("hi", cwd=str(self.root / "elsewhere")), call("c1", "2026-12-10T10:00:00Z", out=1)])
+        self.state(ws, ".deliver/goals/g/roots/b1/.deliver/state.json", "b1", "2026-12-11T10:00:00Z", ["merged", "merged", "queued"])
+        self.state(ws, ".deliver/archive/old/state.json", "b0", "2026-12-08T10:00:00Z", ["merged"])
+        self.state(ws, ".deliver/state.json", "b2", None, ["building"])
+        self.state(ws, ".deliver-side/.deliver/state.json", "b3", "2026-12-12T10:00:00Z", ["merged", "moved"])
+        self.state(self.root / "elsewhere", ".deliver/state.json", "x", "2026-12-11T10:00:00Z", ["merged"])
+        done = self.split()["delivered"]
+        self.assertEqual((done["tickets"], done["batches"]), (3, 2))
+        self.assertAlmostEqual(done["orchestration"], 30_000)
+        self.assertAlmostEqual(done["underGoalSessions"], 10_000)
 
     def test_output_share_and_prompt_sizes(self) -> None:
         self.session("chat", [user("hello"), call("c1", "2026-12-10T10:00:00Z", cread=100_000, out=2_000),
@@ -124,18 +159,21 @@ class WeekTest(unittest.TestCase):
         resets = now + timedelta(days=1, hours=12)
         (self.root / "usage.json").write_text(json.dumps({"weekly": 72, "resetsAt": resets.isoformat(),
                                                           "readAt": now.isoformat()}), encoding="utf-8")
-        self.assertEqual(week.window(None, None, now), ("2026-12-09T00:00:00+00:00", "2026-12-14T12:00:00+00:00"))
+        self.assertEqual(week.window(None, None, now), (datetime(2026, 12, 9, tzinfo=timezone.utc), now))
         (self.root / "usage.json").unlink()
-        self.assertEqual(week.window(None, None, now)[0], "2026-12-07T12:00:00+00:00")
+        self.assertEqual(week.window(None, None, now)[0], now - timedelta(days=7))
 
-    def test_the_command_prints_both_tables(self) -> None:
-        goal = self.session("goal", [user("go"), skill("pursue"), call("g1", "2026-12-10T10:00:00Z", cread=100_000)])
+    def test_the_command_prints_both_tables_and_the_per_ticket_line(self) -> None:
+        ws = self.root / "ws"
+        goal = self.session("goal", [user("go", cwd=str(ws)), skill("pursue"), call("g1", "2026-12-10T10:00:00Z", cread=100_000)])
+        self.state(ws, ".deliver/state.json", "b1", "2026-12-11T10:00:00Z", ["merged", "merged"])
         self.agent(goal, "f1", {"agentType": "deliver-fixer"}, [call("f1a", "2026-12-10T11:00:00Z", cread=50_000)], run="wf_1")
         done = subprocess.run([sys.executable, str(WEEK), "--projects", str(self.projects), "--since", "2026-12-09T00:00:00+00:00",
                                "--until", "2026-12-16T00:00:00+00:00"], capture_output=True, text=True, env=os.environ)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("| goal session | 1 | 1 | 0.0 | 66.7% | 0% | 100k | 100k |", done.stdout)
         self.assertIn("| deliver-fixer | 1 | 1 | 0.0 | 33.3% | 0% | 0.0 | 50k |", done.stdout)
+        self.assertIn("Delivered: 2 tickets in 1 batches closed in the window. Per ticket: orchestration 0.0M", done.stdout)
         as_json = subprocess.run([sys.executable, str(WEEK), "--projects", str(self.projects), "--since", "2026-12-09T00:00:00+00:00",
                                   "--json"], capture_output=True, text=True, env=os.environ)
         self.assertEqual(json.loads(as_json.stdout)["top"]["goal session"]["prompts"], {"median": 100_000, "max": 100_000})
