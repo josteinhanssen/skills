@@ -13,7 +13,7 @@ Read the delivery profile, its `## Goals` section included, and deliver's `refer
 
 ## 1. Start or resume
 
-Run `goal.py active`. When it prints a slug, this session already drives that goal: go to **Resume**. Otherwise run `goal.py list`. When the user's message is about carrying on a goal listed there ("carry on with Amedia", "resume the goal"), go to **Resume** with that slug. Otherwise this is a new goal.
+Run `goal.py active`. When it prints a slug, this session already drives that goal. If this conversation starts with a summary of an earlier part, Claude Code compacted it: go to **After a compaction**. Otherwise go to **Resume**. Otherwise run `goal.py list`. When the user's message is about carrying on a goal listed there ("carry on with Amedia", "resume the goal"), go to **Resume** with that slug. Otherwise this is a new goal.
 
 Check the workspace (`reference/setup.md`, Check). A missing piece that only the user can supply, such as the review bot's API key, becomes an open question once the goal exists; it doesn't hold up the start. Only a missing profile or missing deliver role agents stops here, since nothing can be built without them: say so and point at `/deliver setup` and `/pursue setup`.
 
@@ -62,7 +62,9 @@ Check the workspace (`reference/setup.md`, Check). A missing piece that only the
 
    Ask nothing, and start the first batches straight away. The user corrects the plan at any check-in.
 
-**Resume** (a compacted session, a restart, or a new session the user told to carry on):
+**After a compaction**, the session goes on: its workflows, background tasks and heartbeat are still running. Before the next step, whatever the summary says was in hand, read `goal.py --slug <slug> status`, `GOAL/notes.md` and `GOAL/brief.md`, then check each batch in flight as the heartbeat does (section 5): from its root, `workflow.py agents <latest run id>`, handled as run.md's Liveness says. Relaunch nothing that is still running. The summary is not the goal's state, and a workflow may have returned while it was written.
+
+**Resume** (a restart, or a new session the user told to carry on):
 
 1. Read `goal.py --slug <slug> status`, then `GOAL/notes.md` and `GOAL/brief.md`.
 2. If another session owns the goal, ask the user once whether that session has stopped. Run `goal.py claim --slug <slug>` only on a yes.

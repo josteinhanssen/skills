@@ -4,6 +4,8 @@ status: accepted
 
 # Agents fix what is in scope; follow-ups are for the rest
 
+Amended by [0012](0012-context-not-effort.md): deliver workspaces compact at 300k again, now that Codex does the final review.
+
 Amends [0001](0001-deliver-builds-from-tickets.md) and [0002](0002-implementers-check-their-own-risks.md). Two rules from those decisions go: an implementer reported a defect it found in passing and never fixed it, and the fix round touched only the batch's own code. Any defect outside those lines became a follow-up in the tracker's backlog.
 
 Now a run fixes whatever is **in scope**: work the ADR's outcome needs, or code the grilling's tickets change or call directly. Added tickets don't widen it.
