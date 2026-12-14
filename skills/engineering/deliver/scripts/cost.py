@@ -105,8 +105,10 @@ def merge_into(target: dict, totals: dict) -> None:
     target["peak"] = max(target["peak"], totals.get("peak", 0))
 
 
-def usage_of_file(path: Path, window: tuple[str | None, str | None] = (None, None)) -> dict:
-    totals = blank_totals()
+def iter_usage(path: Path, window: tuple[str | None, str | None] = (None, None)):
+    """Each API call in a transcript, once, as (model id, input, cache read, cache write, output),
+    skipping calls stamped outside the window. A resumed or retried transcript can repeat a message;
+    the first copy counts."""
     start, end = window
     seen_ids: set[str] = set()
     with path.open(encoding="utf-8", errors="replace") as handle:
@@ -132,19 +134,27 @@ def usage_of_file(path: Path, window: tuple[str | None, str | None] = (None, Non
                 if msg_id in seen_ids:
                     continue
                 seen_ids.add(msg_id)
-            inp = int(usage.get("input_tokens", 0) or 0)
-            cread = int(usage.get("cache_read_input_tokens", 0) or 0)
-            cwrite = int(usage.get("cache_creation_input_tokens", 0) or 0)
-            out = int(usage.get("output_tokens", 0) or 0)
-            totals["input"] += inp
-            totals["cache_read"] += cread
-            totals["cache_write"] += cwrite
-            totals["output"] += out
-            totals["turns"] += 1
-            totals["peak"] = max(totals["peak"], inp + cread + cwrite)
             model_id = (message or {}).get("model") if isinstance(message, dict) else None
-            msg_weighted = inp * WEIGHTS["input"] + cread * WEIGHTS["cache_read"] + cwrite * WEIGHTS["cache_write"] + out * WEIGHTS["output"]
-            totals["opus_eq"] += msg_weighted * model_factor(model_id, inp + cread + cwrite)
+            yield (model_id, int(usage.get("input_tokens", 0) or 0), int(usage.get("cache_read_input_tokens", 0) or 0),
+                   int(usage.get("cache_creation_input_tokens", 0) or 0), int(usage.get("output_tokens", 0) or 0))
+
+
+def call_opus_eq(model_id: str | None, inp: int, cread: int, cwrite: int, out: int) -> float:
+    """One call's weighted tokens, scaled by its model's price against Opus 5.5's."""
+    msg_weighted = inp * WEIGHTS["input"] + cread * WEIGHTS["cache_read"] + cwrite * WEIGHTS["cache_write"] + out * WEIGHTS["output"]
+    return msg_weighted * model_factor(model_id, inp + cread + cwrite)
+
+
+def usage_of_file(path: Path, window: tuple[str | None, str | None] = (None, None)) -> dict:
+    totals = blank_totals()
+    for model_id, inp, cread, cwrite, out in iter_usage(path, window):
+        totals["input"] += inp
+        totals["cache_read"] += cread
+        totals["cache_write"] += cwrite
+        totals["output"] += out
+        totals["turns"] += 1
+        totals["peak"] = max(totals["peak"], inp + cread + cwrite)
+        totals["opus_eq"] += call_opus_eq(model_id, inp, cread, cwrite, out)
     return totals
 
 

@@ -62,7 +62,9 @@ Check the workspace (`reference/setup.md`, Check). A missing piece that only the
 
    Ask nothing, and start the first batches straight away. The user corrects the plan at any check-in.
 
-**Resume** (a compacted session, a restart, or a new session the user told to carry on):
+**After a compaction**, the session goes on: its workflows, background tasks and heartbeat are still running. Before the next step, whatever the summary says was in hand, read `goal.py --slug <slug> status` and `GOAL/notes.md`, then check each batch in flight as the heartbeat does (section 5): from its root, `workflow.py agents <latest run id>`, handled as run.md's Liveness says. Relaunch nothing that is still running. The summary is not the goal's state, and a workflow may have returned while it was written.
+
+**Resume** (a restart, or a new session the user told to carry on):
 
 1. Read `goal.py --slug <slug> status`, then `GOAL/notes.md` and `GOAL/brief.md`.
 2. If another session owns the goal, ask the user once whether that session has stopped. Run `goal.py claim --slug <slug>` only on a yes.
