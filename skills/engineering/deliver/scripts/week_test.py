@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 WEEK = HERE / "week.py"
 sys.path.insert(0, str(HERE))
 
+import cost  # noqa: E402
 import week  # noqa: E402
 
 OPUS, HAIKU = "claude-opus-5-5", "claude-haiku-5-5"
@@ -128,6 +129,8 @@ class WeekTest(unittest.TestCase):
                               {**call("undated", "x", out=100), "timestamp": None}])
         self.assertAlmostEqual(self.split()["total"], 5)
         self.assertAlmostEqual(self.split(since="2026-12-16T00:00:00Z", until="2026-12-23T00:00:00Z")["total"], 0)
+        batch = cost.usage_of_file(self.projects / "-home-u-Dev-ws" / "chat.jsonl", ("2026-12-09T00:00:00Z", "2026-12-16T00:00:00Z"))
+        self.assertAlmostEqual(batch["opus_eq"], 5 + 500)
 
     def test_bounds_keep_their_fractions(self) -> None:
         self.session("chat", [user("hello"), call("a", "2026-12-09T09:00:00.100Z", out=1),

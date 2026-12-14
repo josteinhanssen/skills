@@ -141,24 +141,25 @@ def instant(value: str | datetime | None) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def inside(stamp, start: datetime | None, end: datetime | None, end_open: bool) -> bool:
-    """Whether a transcript's timestamp falls in the window; a missing or unreadable one doesn't."""
+def inside(stamp, start: datetime | None, end: datetime | None, tiling: bool) -> bool:
+    """Whether a transcript's timestamp falls in the window. A tiling window is half-open and holds
+    no call without a readable time; a batch's window includes its end and every such call."""
     try:
         moment = instant(stamp) if isinstance(stamp, str) else None
     except ValueError:
         moment = None
     if moment is None:
-        return False
-    return not ((start and moment < start) or (end and (moment >= end if end_open else moment > end)))
+        return not tiling
+    return not ((start and moment < start) or (end and (moment >= end if tiling else moment > end)))
 
 
 def iter_usage(path: Path, window: tuple[str | datetime | None, str | datetime | None] = (None, None),
-               end_open: bool = False):
+               tiling: bool = False):
     """Each API call in a transcript, once, as a Call, skipping calls stamped outside the window,
-    whose bounds are compared as instants. The end is inclusive, as a batch's closedAt is, unless
-    end_open makes the window half-open, so adjacent windows never count a call twice. A resumed or
-    retried transcript can repeat a message; the first copy counts, and its time decides. With a
-    window, a call with no readable time counts in none."""
+    whose bounds are compared as instants. A batch's window includes its end, as its closedAt does,
+    and a call with no readable time. A tiling window (week.py's) is half-open and holds no undated
+    call, so windows laid end to end count every call at most once. A resumed or retried transcript
+    can repeat a message; the first copy counts, and its time decides."""
     start, end = (instant(bound) for bound in window)
     seen_ids: set[str] = set()
     with path.open(encoding="utf-8", errors="replace") as handle:
@@ -181,7 +182,7 @@ def iter_usage(path: Path, window: tuple[str | datetime | None, str | datetime |
                 if msg_id in seen_ids:
                     continue
                 seen_ids.add(msg_id)
-            if (start or end) and not inside(event.get("timestamp"), start, end, end_open):
+            if (start or end) and not inside(event.get("timestamp"), start, end, tiling):
                 continue
             model_id = (message or {}).get("model") if isinstance(message, dict) else None
             yield Call(model_id, int(usage.get("input_tokens", 0) or 0), int(usage.get("cache_read_input_tokens", 0) or 0),

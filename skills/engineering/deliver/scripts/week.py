@@ -123,7 +123,7 @@ def blank() -> dict:
 
 def add_calls(row: dict, path: Path, span: tuple[datetime, datetime], per_call: bool) -> float:
     """Add a transcript's calls in the window to a row; returns its opus-eq (0 when it had none)."""
-    calls = list(iter_usage(path, span, end_open=True))
+    calls = list(iter_usage(path, span, tiling=True))
     if not calls:
         return 0.0
     spent = sum(call.opus_eq for call in calls)
