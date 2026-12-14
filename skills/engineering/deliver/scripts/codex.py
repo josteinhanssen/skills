@@ -117,7 +117,7 @@ REVIEWERS = {
     "deliver-quality-reviewer": "# Quality findings",
     "deliver-stand-in-reviewer": None,
 }
-DEFAULTS = {"on": False, "model": "gpt-6.2-astra", "effort": "high", "homes": [], "network": True,
+DEFAULTS = {"on": False, "model": "gpt-6.3-astra", "effort": "high", "homes": [], "network": True,
             "timeoutMinutes": 120}
 # Codex's reasoning efforts (`codex debug models`), which aren't Claude's: Codex has ultra too.
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")

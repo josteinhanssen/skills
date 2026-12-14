@@ -25,6 +25,10 @@ HERE = Path(__file__).resolve().parent
 CODEX = HERE / "codex.py"
 WORKFLOW = HERE / "workflow.py"
 TEMPLATES = HERE.parent / "templates" / "agents"
+# The switch's default model, written out rather than read from codex.py, so a changed default shows here.
+MODEL = "gpt-6.3-astra"
+# The labels of the wrappers that run each axis's review on it.
+CORRECTNESS, QUALITY = f"correctness · {MODEL}", f"quality · {MODEL}"
 
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, sys, time, uuid
@@ -34,7 +38,7 @@ args = sys.argv[1:]
 home = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()
 mode = os.environ.get("FAKE_CODEX_MODE", "ok")
 if args[:1] == ["--version"]:
-    print("codex-cli 0.175.0")
+    print("codex-cli 0.177.4")
     sys.exit(0)
 if args[:2] == ["login", "status"]:
     signed = (home / "auth.json").exists()
@@ -242,7 +246,7 @@ class SecondModelTest(unittest.TestCase):
         self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
         lines = review.stdout.splitlines()
         self.assertEqual(lines[0], "# Correctness findings: b1")
-        self.assertRegex(lines[2], r"^Reviewed by: gpt-6\.2-astra; Codex CLI 0\.175\.0, reasoning high, \d+ min; "
+        self.assertRegex(lines[2], rf"^Reviewed by: {re.escape(MODEL)}; Codex CLI 0\.177\.4, reasoning high, \d+ min; "
                                    r"Codex weekly 21% to 23\.5% used, resets ")
         self.assertIn("## Blocking\n1. api/src/a.py:3: The lock is taken after the read. Fix: Take it before.", review.stdout)
         self.assertIn("## Nit\n1. api/src/b.py:9: A misleading name (outside the batch). Fix: Rename it.", review.stdout)
@@ -253,7 +257,7 @@ class SecondModelTest(unittest.TestCase):
         worktree = call["root"]
         self.assertRegex(worktree, re.escape(str(self.runs)) + r"/correctness-[0-9a-f]{10}/worktree-1-api$")
         self.assertTrue(call["rootExists"], "the worktree exists while Codex runs")
-        for flag in ("--json", "--output-schema", "-p", "deliver-review", "workspace-write", "gpt-6.2-astra"):
+        for flag in ("--json", "--output-schema", "-p", "deliver-review", "workspace-write", MODEL):
             self.assertIn(flag, call["args"])
         self.assertEqual(call["args"][call["args"].index("--add-dir") + 1], str(self.root / "slots"))
         self.assertEqual(call["profile"], str(self.ws / "docs" / "agents" / "delivery-profile.md"))
@@ -421,7 +425,7 @@ class SecondModelTest(unittest.TestCase):
         self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
         lines = review.stdout.splitlines()
         self.assertEqual(lines[0], "## Spec")
-        self.assertTrue(lines[2].startswith("Reviewed by: gpt-6.2-astra; Codex CLI 0.175.0"), lines[2])
+        self.assertTrue(lines[2].startswith(f"Reviewed by: {MODEL}; Codex CLI 0.177.4"), lines[2])
         self.assertIn("### Blocking\n1. api/src/a.py:3: The lock is taken after the read. Fix: Take it before.", review.stdout)
         self.assertIn("### Should-fix\nnone", review.stdout)
         self.assertIn("### Nit\n1. api/src/b.py:9: A misleading name (outside the change). Fix: Rename it.", review.stdout)
@@ -468,7 +472,7 @@ class SecondModelTest(unittest.TestCase):
         import codex
         brief = self.brief.read_text()
         key = codex.digest("deliver-correctness-reviewer", "correctness", brief, json.dumps([[str(self.repo), self.head]]),
-                           "gpt-6.2-astra", "high")
+                           MODEL, "high")
         self.assertTrue((self.runs / f"correctness-{key}").is_dir(), "a review already running keeps its run across the install")
 
     def test_available_says_who_reviews_now(self):
@@ -505,7 +509,7 @@ class SecondModelTest(unittest.TestCase):
         self.switch_on()
         result, script = self.render("deliver-correctness-reviewer", "deliver-quality-reviewer")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("second model: deliver-correctness-reviewer, deliver-quality-reviewer review on gpt-6.2-astra", result.stdout)
+        self.assertIn(f"second model: deliver-correctness-reviewer, deliver-quality-reviewer review on {MODEL}", result.stdout)
         second = json.loads(re.search(r"^const SECOND = (.*)$", script, re.MULTILINE).group(1))
         self.assertEqual(second["agentTypes"], ["deliver-correctness-reviewer", "deliver-quality-reviewer"])
         self.assertEqual(second["wrapper"]["settings"], {"model": "claude-haiku-5-5", "effort": "low"})
@@ -555,9 +559,9 @@ class SecondModelTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             return json.loads(out.stdout)
 
-        both = run({"correctness · gpt-6.2-astra": "# Correctness findings: b1", "quality · gpt-6.2-astra": "# Quality findings: b1"})
-        self.assertEqual(both["result"], {"correctness · gpt-6.2-astra": "# Correctness findings: b1",
-                                          "quality · gpt-6.2-astra": "# Quality findings: b1"})
+        both = run({CORRECTNESS: "# Correctness findings: b1", QUALITY: "# Quality findings: b1"})
+        self.assertEqual(both["result"], {CORRECTNESS: "# Correctness findings: b1",
+                                          QUALITY: "# Quality findings: b1"})
         wrapper = both["calls"][0]
         self.assertEqual(wrapper["opts"]["model"], "claude-haiku-5-5")
         self.assertNotIn("agentType", wrapper["opts"])
@@ -565,30 +569,30 @@ class SecondModelTest(unittest.TestCase):
         self.assertIn("'--out' '" + str(self.runs.resolve() / "correctness.md") + "'", wrapper["prompt"])
         self.assertIn("'--agent-type' 'deliver-correctness-reviewer'", wrapper["prompt"])
 
-        fallback = run({"correctness · gpt-6.2-astra": "SECOND MODEL UNAVAILABLE: Codex is at its usage limit",
-                        "quality · gpt-6.2-astra": "THROW", "correctness": "# Correctness findings: b1 (Claude)",
+        fallback = run({CORRECTNESS: "SECOND MODEL UNAVAILABLE: Codex is at its usage limit",
+                        QUALITY: "THROW", "correctness": "# Correctness findings: b1 (Claude)",
                         "quality": "# Quality findings: b1 (Claude)"})
         self.assertEqual(fallback["result"]["correctness"], "# Correctness findings: b1 (Claude)")
-        self.assertEqual(fallback["result"]["correctness · gpt-6.2-astra"], "SECOND MODEL UNAVAILABLE: Codex is at its usage limit")
-        self.assertTrue(fallback["result"]["quality · gpt-6.2-astra"].startswith("SECOND MODEL UNAVAILABLE: the wrapper agent failed"))
+        self.assertEqual(fallback["result"][CORRECTNESS], "SECOND MODEL UNAVAILABLE: Codex is at its usage limit")
+        self.assertTrue(fallback["result"][QUALITY].startswith("SECOND MODEL UNAVAILABLE: the wrapper agent failed"))
         claude = [c for c in fallback["calls"] if c["opts"]["label"] == "correctness"][0]
         self.assertEqual(claude["opts"]["agentType"], "deliver-correctness-reviewer")
         self.assertEqual(claude["opts"]["model"], "claude-opus-5-5")
         self.assertEqual(claude["prompt"], f"Your brief is in {brief}. Read that file first: it is your whole brief.")
 
-        prefaced = run({"correctness · gpt-6.2-astra": "Exit 4. Output below, exactly as printed:\n\nSECOND MODEL UNAVAILABLE: Codex is at its usage limit",
-                        "quality · gpt-6.2-astra": "Exit 0. Output below:\n\n# Quality findings: b1", "correctness": "# Correctness findings: b1 (Claude)"})
-        self.assertEqual(prefaced["result"]["correctness · gpt-6.2-astra"], "SECOND MODEL UNAVAILABLE: Codex is at its usage limit")
+        prefaced = run({CORRECTNESS: "Exit 4. Output below, exactly as printed:\n\nSECOND MODEL UNAVAILABLE: Codex is at its usage limit",
+                        QUALITY: "Exit 0. Output below:\n\n# Quality findings: b1", "correctness": "# Correctness findings: b1 (Claude)"})
+        self.assertEqual(prefaced["result"][CORRECTNESS], "SECOND MODEL UNAVAILABLE: Codex is at its usage limit")
         self.assertEqual(prefaced["result"]["correctness"], "# Correctness findings: b1 (Claude)", "a wrapped UNAVAILABLE line still falls back")
         self.assertNotIn("quality", prefaced["result"], "a findings report with a preface is still Codex's")
-        quoting = ("# Correctness findings: b1\n\nReviewed by: gpt-6.2-astra; Codex CLI 0.175.0\n\n## Blocking\nnone\n\n"
+        quoting = (f"# Correctness findings: b1\n\nReviewed by: {MODEL}; Codex CLI 0.177.4\n\n## Blocking\nnone\n\n"
                    "## Verified\nThe script printed:\nSECOND MODEL UNAVAILABLE: the switch is off")
-        kept = run({"correctness · gpt-6.2-astra": quoting, "quality · gpt-6.2-astra": "# Quality findings: b1"})
-        self.assertEqual(kept["result"]["correctness · gpt-6.2-astra"], quoting, "a report quoting the line is still Codex's")
+        kept = run({CORRECTNESS: quoting, QUALITY: "# Quality findings: b1"})
+        self.assertEqual(kept["result"][CORRECTNESS], quoting, "a report quoting the line is still Codex's")
         self.assertNotIn("correctness", kept["result"])
 
-        capped = run({"correctness · gpt-6.2-astra": None, "quality · gpt-6.2-astra": "# Quality findings: b1"}, at_cap=True)
-        self.assertEqual(capped["result"]["correctness · gpt-6.2-astra"], "SECOND MODEL UNAVAILABLE: the wrapper ended without a report")
+        capped = run({CORRECTNESS: None, QUALITY: "# Quality findings: b1"}, at_cap=True)
+        self.assertEqual(capped["result"][CORRECTNESS], "SECOND MODEL UNAVAILABLE: the wrapper ended without a report")
         self.assertNotIn("correctness", capped["result"])
         self.assertEqual(len(capped["calls"]), 2)
 
