@@ -141,10 +141,12 @@ def instant(value: str | datetime | None) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def iter_usage(path: Path, window: tuple[str | datetime | None, str | datetime | None] = (None, None)):
+def iter_usage(path: Path, window: tuple[str | datetime | None, str | datetime | None] = (None, None),
+               end_open: bool = False):
     """Each API call in a transcript, once, as a Call, skipping calls stamped outside the window,
-    whose bounds are compared as instants. A resumed or retried transcript can repeat a message;
-    the first copy counts."""
+    whose bounds are compared as instants. The end is inclusive, as a batch's closedAt is, unless
+    end_open makes the window half-open, so adjacent windows never count a call twice. A resumed or
+    retried transcript can repeat a message; the first copy counts."""
     start, end = (instant(bound) for bound in window)
     seen_ids: set[str] = set()
     with path.open(encoding="utf-8", errors="replace") as handle:
@@ -162,7 +164,7 @@ def iter_usage(path: Path, window: tuple[str | datetime | None, str | datetime |
                     moment = instant(stamp)
                 except ValueError:
                     moment = None
-                if moment and ((start and moment < start) or (end and moment > end)):
+                if moment and ((start and moment < start) or (end and (moment >= end if end_open else moment > end))):
                     continue
             message = event.get("message") if isinstance(event, dict) else None
             usage = (message or {}).get("usage") if isinstance(message, dict) else None

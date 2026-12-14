@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for week.py, the account's usage by session kind and agent role: python3 week_test.py
+"""Tests for week.py, this machine's usage by session kind and agent role: python3 week_test.py
 
 Each test builds a transcripts directory of its own, shaped as ~/.claude/projects is: a top-level
 `<session>.jsonl` per session and `<session>/subagents/**/agent-<id>.jsonl` with a `.meta.json` per
@@ -117,9 +117,10 @@ class WeekTest(unittest.TestCase):
                               call("late", "2026-12-16T00:00:00.001Z", out=1000)])
         self.session("old", [user("hello"), call("o1", "2026-12-01T10:00:00Z", out=5)])
         result = self.split()
-        self.assertEqual(result["top"]["interactive"]["calls"], 2)
+        self.assertEqual(result["top"]["interactive"]["calls"], 1)
         self.assertEqual(result["top"]["interactive"]["count"], 1)
-        self.assertAlmostEqual(result["total"], 15)
+        self.assertAlmostEqual(result["total"], 5)
+        self.assertAlmostEqual(self.split(since="2026-12-16T00:00:00Z", until="2026-12-23T00:00:00Z")["total"], 10 + 5000)
 
     def test_bounds_keep_their_fractions(self) -> None:
         self.session("chat", [user("hello"), call("a", "2026-12-09T09:00:00.100Z", out=1),
@@ -138,13 +139,26 @@ class WeekTest(unittest.TestCase):
         self.session("chat", [user("hi", cwd=str(self.root / "elsewhere")), call("c1", "2026-12-10T10:00:00Z", out=1)])
         self.state(ws, ".deliver/goals/g/roots/b1/.deliver/state.json", "b1", "2026-12-11T10:00:00Z", ["merged", "merged", "queued"])
         self.state(ws, ".deliver/archive/old/state.json", "b0", "2026-12-08T10:00:00Z", ["merged"])
+        self.state(ws, ".deliver/archive/state-b4-20261213T100000Z.json", "b4", "2026-12-13T09:00:00Z", ["merged"])
+        self.state(ws, ".deliver/goals/g/roots/b1/.deliver/archive/state-b1-20261211T100000Z.json", "b1",
+                   "2026-12-11T10:00:00Z", ["merged", "merged", "queued"])
         self.state(ws, ".deliver/state.json", "b2", None, ["building"])
         self.state(ws, ".deliver-side/.deliver/state.json", "b3", "2026-12-12T10:00:00Z", ["merged", "moved"])
         self.state(self.root / "elsewhere", ".deliver/state.json", "x", "2026-12-11T10:00:00Z", ["merged"])
         done = self.split()["delivered"]
-        self.assertEqual((done["tickets"], done["batches"]), (3, 2))
+        self.assertEqual((done["tickets"], done["batches"]), (4, 3))
         self.assertAlmostEqual(done["orchestration"], 30_000)
-        self.assertAlmostEqual(done["underGoalSessions"], 10_000)
+        self.assertAlmostEqual(done["underOrchestration"], 10_000)
+
+    def test_same_named_batches_of_two_goals_count_apart_and_a_batch_root_finds_its_workspace(self) -> None:
+        ws = self.root / "ws"
+        root = ws / ".deliver" / "goals" / "a" / "roots" / "b1"
+        self.session("goal", [user("go", cwd=str(root)), skill("pursue"), call("g1", "2026-12-10T10:00:00Z", out=1)])
+        self.state(ws, ".deliver/goals/a/roots/b1/.deliver/state.json", "b1", "2026-12-11T10:00:00Z", ["merged"])
+        self.state(ws, ".deliver/goals/b/roots/b1/.deliver/state.json", "b1", "2026-12-12T10:00:00Z", ["merged", "merged"])
+        self.state(ws, ".deliver/state.json", "edge", "2026-12-16T00:00:00Z", ["merged"])
+        self.assertEqual(self.split()["delivered"]["tickets"], 3)
+        self.assertEqual(self.split()["delivered"]["workspaces"], [str(ws)])
 
     def test_output_share_and_prompt_sizes(self) -> None:
         self.session("chat", [user("hello"), call("c1", "2026-12-10T10:00:00Z", cread=100_000, out=2_000),
@@ -159,9 +173,10 @@ class WeekTest(unittest.TestCase):
         resets = now + timedelta(days=1, hours=12)
         (self.root / "usage.json").write_text(json.dumps({"weekly": 72, "resetsAt": resets.isoformat(),
                                                           "readAt": now.isoformat()}), encoding="utf-8")
-        self.assertEqual(week.window(None, None, now), (datetime(2026, 12, 9, tzinfo=timezone.utc), now))
-        (self.root / "usage.json").unlink()
-        self.assertEqual(week.window(None, None, now)[0], now - timedelta(days=7))
+        reading = week.current_reading(now)
+        self.assertEqual(week.window(None, None, now, reading), (datetime(2026, 12, 9, tzinfo=timezone.utc), now))
+        self.assertIsNone(week.current_reading(resets + timedelta(seconds=1)))
+        self.assertEqual(week.window(None, None, now, None)[0], now - timedelta(days=7))
 
     def test_the_command_prints_both_tables_and_the_per_ticket_line(self) -> None:
         ws = self.root / "ws"
