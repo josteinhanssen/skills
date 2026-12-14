@@ -51,4 +51,4 @@ So a goal session and its workflow agents always share one window, and the deskt
 - Interactive sessions in a deliver workspace compact at 300k too. Only the user setting can differ, and it does.
 - A Claude reviewer standing in for Codex compacts on a batch past about 267k, as two did in 0004's trial. The run report still records the correctness reviewer's peak, and the cost row names which model reviewed.
 - A running session may keep the window it started with, so the rollout restarts the goal sessions.
-- Earlier cost rows aren't comparable on orchestration. `week.py` gives this machine's split for any window, beside `cost.py`'s per-batch rows. It also fixed a comparison both scripts share: window bounds are compared as instants, so a call in a batch's first second is no longer dropped.
+- Earlier cost rows aren't comparable on orchestration. `week.py` gives this machine's split for any window, beside `cost.py`'s per-batch rows. Both read transcripts through one function, which compares window bounds as instants and places a repeated message at its first copy's time, so adjacent weeks never count a call twice.

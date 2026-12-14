@@ -122,6 +122,13 @@ class WeekTest(unittest.TestCase):
         self.assertAlmostEqual(result["total"], 5)
         self.assertAlmostEqual(self.split(since="2026-12-16T00:00:00Z", until="2026-12-23T00:00:00Z")["total"], 10 + 5000)
 
+    def test_a_repeated_call_belongs_to_its_first_copy_and_an_undated_one_to_no_window(self) -> None:
+        self.session("chat", [user("hello"), call("r", "2026-12-15T23:59:59.900Z", out=1),
+                              call("r", "2026-12-16T00:00:00.100Z", out=1),
+                              {**call("undated", "x", out=100), "timestamp": None}])
+        self.assertAlmostEqual(self.split()["total"], 5)
+        self.assertAlmostEqual(self.split(since="2026-12-16T00:00:00Z", until="2026-12-23T00:00:00Z")["total"], 0)
+
     def test_bounds_keep_their_fractions(self) -> None:
         self.session("chat", [user("hello"), call("a", "2026-12-09T09:00:00.100Z", out=1),
                               call("b", "2026-12-09T09:00:00.900Z", out=2)])
@@ -157,8 +164,13 @@ class WeekTest(unittest.TestCase):
         self.state(ws, ".deliver/goals/a/roots/b1/.deliver/state.json", "b1", "2026-12-11T10:00:00Z", ["merged"])
         self.state(ws, ".deliver/goals/b/roots/b1/.deliver/state.json", "b1", "2026-12-12T10:00:00Z", ["merged", "merged"])
         self.state(ws, ".deliver/state.json", "edge", "2026-12-16T00:00:00Z", ["merged"])
-        self.assertEqual(self.split()["delivered"]["tickets"], 3)
-        self.assertEqual(self.split()["delivered"]["workspaces"], [str(ws)])
+        self.state(ws, ".deliver/archive/state-r1-20261210T100000Z.json", "r1", "2026-12-10T10:00:00Z", ["merged"])
+        self.state(ws, ".deliver/archive/state-r1-20261213T100000Z.json", "r1", "2026-12-13T10:00:00Z", ["merged"])
+        (self.root / "link").symlink_to(ws, target_is_directory=True)
+        self.session("again", [user("go", cwd=str(self.root / "link" / ".deliver" / "goals" / "a")), skill("pursue"),
+                               call("g2", "2026-12-10T10:00:00Z", out=1)])
+        self.assertEqual(self.split()["delivered"]["tickets"], 5)
+        self.assertEqual(self.split()["delivered"]["workspaces"], [str(ws.resolve())])
 
     def test_output_share_and_prompt_sizes(self) -> None:
         self.session("chat", [user("hello"), call("c1", "2026-12-10T10:00:00Z", cread=100_000, out=2_000),
@@ -183,14 +195,14 @@ class WeekTest(unittest.TestCase):
         goal = self.session("goal", [user("go", cwd=str(ws)), skill("pursue"), call("g1", "2026-12-10T10:00:00Z", cread=100_000)])
         self.state(ws, ".deliver/state.json", "b1", "2026-12-11T10:00:00Z", ["merged", "merged"])
         self.agent(goal, "f1", {"agentType": "deliver-fixer"}, [call("f1a", "2026-12-10T11:00:00Z", cread=50_000)], run="wf_1")
-        done = subprocess.run([sys.executable, str(WEEK), "--projects", str(self.projects), "--since", "2026-12-09T00:00:00+00:00",
-                               "--until", "2026-12-16T00:00:00+00:00"], capture_output=True, text=True, env=os.environ)
+        command = [sys.executable, str(WEEK), "--projects", str(self.projects), "--since", "2026-12-09T00:00:00+00:00",
+                   "--until", "2026-12-16T00:00:00+00:00"]
+        done = subprocess.run(command, capture_output=True, text=True, env=os.environ)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("| goal session | 1 | 1 | 0.0 | 66.7% | 0% | 100k | 100k |", done.stdout)
         self.assertIn("| deliver-fixer | 1 | 1 | 0.0 | 33.3% | 0% | 0.0 | 50k |", done.stdout)
         self.assertIn("Delivered: 2 tickets in 1 batches closed in the window. Per ticket: orchestration 0.0M", done.stdout)
-        as_json = subprocess.run([sys.executable, str(WEEK), "--projects", str(self.projects), "--since", "2026-12-09T00:00:00+00:00",
-                                  "--json"], capture_output=True, text=True, env=os.environ)
+        as_json = subprocess.run([*command, "--json"], capture_output=True, text=True, env=os.environ)
         self.assertEqual(json.loads(as_json.stdout)["top"]["goal session"]["prompts"], {"median": 100_000, "max": 100_000})
 
 

@@ -139,7 +139,8 @@ def add_calls(row: dict, path: Path, span: tuple[datetime, datetime], per_call: 
 def workspace_of(cwd: Path) -> Path:
     """The workspace a session worked in: the nearest directory at or above its cwd that holds
     `.deliver/goals/` (a goal session may have moved into a batch root, which has a `.deliver/` of
-    its own), else the nearest that holds `.deliver/`, else the cwd itself."""
+    its own), else the nearest that holds `.deliver/`, else the cwd itself, symlinks resolved."""
+    cwd = cwd.resolve()
     above = (cwd, *cwd.parents)
     for marker in (Path(".deliver") / "goals", Path(".deliver")):
         for directory in above:
@@ -150,11 +151,11 @@ def workspace_of(cwd: Path) -> Path:
 
 def delivered(workspaces: set[Path], span: tuple[datetime, datetime]) -> dict:
     """Tickets of the batches closed in the window, across the workspaces' deliver state files. A
-    batch is its deliver directory and slug, so its live and archived files count once, and two goals'
-    batches of the same name count apart."""
-    batches: dict[tuple[Path, str], int] = {}
+    batch is its deliver directory, slug and closing time, so its live and archived files count once,
+    and two batches of the same name count apart, in two goals or one after the other."""
+    batches: dict[tuple[Path, str, datetime], int] = {}
     for workspace in sorted(workspaces):
-        places = sorted({place for pattern in DELIVER_DIRS for place in workspace.glob(pattern) if place.is_dir()})
+        places = sorted({place.resolve() for pattern in DELIVER_DIRS for place in workspace.glob(pattern) if place.is_dir()})
         for place in places:
             for path in (path for pattern in STATE_FILES for path in place.glob(pattern)):
                 try:
@@ -163,7 +164,7 @@ def delivered(workspaces: set[Path], span: tuple[datetime, datetime]) -> dict:
                 except (OSError, ValueError, TypeError):
                     continue
                 if closed and span[0] <= closed < span[1]:
-                    batches[(place, str(state["batch"].get("slug") or path))] = ticket_count(state)
+                    batches[(place, str(state["batch"].get("slug") or path), closed)] = ticket_count(state)
     return {"batches": len(batches), "tickets": sum(batches.values())}
 
 
@@ -171,7 +172,7 @@ def split(projects: Path, span: tuple[datetime, datetime]) -> dict:
     tops: dict[str, dict] = defaultdict(blank)
     agents: dict[str, dict] = defaultdict(blank)
     workspaces: set[Path] = set()
-    under = 0.0
+    agents_under_orchestration = 0.0
     for project in sorted(p for p in projects.iterdir() if p.is_dir()):
         for session in sorted(project.glob("*.jsonl")):
             kind, cwd = read_session(session)
@@ -184,14 +185,14 @@ def split(projects: Path, span: tuple[datetime, datetime]) -> dict:
                     agents[role]["under_goal"] += agent_spent
                 agents_spent += agent_spent
             if kind in ORCHESTRATING:
-                under += agents_spent
+                agents_under_orchestration += agents_spent
                 if cwd and (spent or agents_spent):
                     workspaces.add(workspace_of(Path(cwd)))
     total = sum(r["opus_eq"] for r in (*tops.values(), *agents.values()))
     orchestration = sum(tops[k]["opus_eq"] for k in ORCHESTRATING if k in tops)
     return {"since": span[0].isoformat(), "until": span[1].isoformat(), "total": total,
             "top": {k: v for k, v in tops.items() if v["count"]}, "agents": {k: v for k, v in agents.items() if v["count"]},
-            "delivered": {**delivered(workspaces, span), "orchestration": orchestration, "underOrchestration": under,
+            "delivered": {**delivered(workspaces, span), "orchestration": orchestration, "underOrchestration": agents_under_orchestration,
                           "workspaces": sorted(str(w) for w in workspaces)}}
 
 
